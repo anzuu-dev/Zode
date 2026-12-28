@@ -1,0 +1,57 @@
+name: Zode Linux CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zode-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and smoke-test editor and CLI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_FAST_OPT_LEVEL: '1'
+      CC: clang
+      CXX: clang++
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+    steps:
+      - name: Check out source
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+
+      - name: Check installer syntax
+        run: bash -n script/install-studio-linux
+
+      - name: Reserve space for the Rust build
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Install Linux build dependencies
+        run: ./script/linux
+
+      - name: Build editor and CLI
+        run: |
+          export RELEASE_VERSION
+          RELEASE_VERSION=$(script/get-crate-version zed)
+          cargo build --locked --profile release-fast \
+            --config 'target.x86_64-unknown-linux-gnu.rustflags=["-C", "link-arg=-fuse-ld=lld"]' \
+            -p zed --bin zed -p cli --bin cli --features cli/no-bundled-uninstall
+
+      - name: Smoke-test the Linux binaries
+        run: |
+          target/release-fast/zed --help
+          target/release-fast/cli --version
