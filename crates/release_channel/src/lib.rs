@@ -205,10 +205,10 @@ impl ReleaseChannel {
     /// Returns the display name for this [`ReleaseChannel`].
     pub fn display_name(&self) -> &'static str {
         match self {
-            ReleaseChannel::Dev => "Zed Dev",
-            ReleaseChannel::Nightly => "Zed Nightly",
-            ReleaseChannel::Preview => "Zed Preview",
-            ReleaseChannel::Stable => "Zed",
+            ReleaseChannel::Dev => "Zode Dev",
+            ReleaseChannel::Nightly => "Zode Nightly",
+            ReleaseChannel::Preview => "Zode Preview",
+            ReleaseChannel::Stable => "Zode",
         }
     }
 
@@ -236,6 +236,7 @@ impl ReleaseChannel {
             // Used as the Wayland application ID and X11 WM_CLASS.
             // Must also match the macOS bundle identifier.
             match self {
+                ReleaseChannel::Dev if cfg!(target_os = "linux") => "io.github.anzuu_dev.Zode",
                 ReleaseChannel::Dev => "dev.zed.Zed-Dev",
                 ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
                 ReleaseChannel::Preview => "dev.zed.Zed-Preview",

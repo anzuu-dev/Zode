@@ -1555,6 +1555,11 @@ impl gpui::Global for PendingAboutWindow {}
 fn open_about_window(cx: &mut App) {
     fn about_window_icon(release_channel: ReleaseChannel) -> Arc<Image> {
         let bytes = match release_channel {
+            #[cfg(target_os = "linux")]
+            ReleaseChannel::Dev => {
+                include_bytes!("../../../assets/readme/zode-logo.png").as_slice()
+            }
+            #[cfg(not(target_os = "linux"))]
             ReleaseChannel::Dev => include_bytes!("../resources/app-icon-dev.png").as_slice(),
             ReleaseChannel::Nightly => {
                 include_bytes!("../resources/app-icon-nightly.png").as_slice()
@@ -1749,7 +1754,7 @@ fn open_about_window(cx: &mut App) {
     let open_window = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("About Zed".into()),
+                title: Some("About Zode".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(12.))),
             }),

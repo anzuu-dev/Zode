@@ -107,12 +107,12 @@ fn main() {
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if matches!(target_os.as_str(), "linux" | "freebsd") {
-        prepare_app_icon_x11();
+        prepare_app_icon_x11(&target_os);
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn icon_path() -> std::path::PathBuf {
+fn icon_path(target_os: &str) -> std::path::PathBuf {
     use std::str::FromStr;
 
     let release_channel = option_env!("RELEASE_CHANNEL").unwrap_or("dev");
@@ -124,6 +124,10 @@ fn icon_path() -> std::path::PathBuf {
         _ => "-dev",
     };
 
+    if target_os == "linux" && channel == "-dev" {
+        return PathBuf::from("../../assets/readme/zode-logo.png");
+    }
+
     #[cfg(windows)]
     let icon = format!("resources/windows/app-icon{}.ico", channel);
     #[cfg(not(windows))]
@@ -133,14 +137,15 @@ fn icon_path() -> std::path::PathBuf {
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn prepare_app_icon_x11() {
+fn prepare_app_icon_x11(target_os: &str) {
     use image::{ImageReader, imageops};
     use std::env;
     use std::path::Path;
 
     let out_dir = env::var("OUT_DIR").unwrap();
 
-    let resized_image = ImageReader::open(icon_path())
+    let icon_path = icon_path(target_os);
+    let resized_image = ImageReader::open(&icon_path)
         .unwrap()
         .decode()
         .unwrap()
@@ -151,7 +156,7 @@ fn prepare_app_icon_x11() {
     resized_image.save(&icon_out_path).expect("saving app icon");
 
     println!("cargo:rerun-if-env-changed=RELEASE_CHANNEL");
-    println!("cargo:rerun-if-changed={}", icon_path().to_string_lossy());
+    println!("cargo:rerun-if-changed={}", icon_path.display());
 }
 
 const CONPTY_URL: &str = "https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg";

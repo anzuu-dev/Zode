@@ -4,12 +4,31 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 app_dir="$HOME/.local/opt/zed-studio"
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
-launcher="$HOME/.local/bin/zed-studio"
-desktop="$data_dir/applications/dev.zed.Zed-Dev.desktop"
+launcher="$HOME/.local/bin/zode"
+previous_launcher="$HOME/.local/bin/zed-studio"
+app_id=io.github.anzuu_dev.Zode
+desktop="$data_dir/applications/$app_id.desktop"
+previous_desktop="$data_dir/applications/dev.zed.Zed-Dev.desktop"
 settings="$data_dir/zed-studio/config/settings.json"
 
-if [[ -e "$desktop" ]] && ! grep -Fxq 'Name=Zed Studio' "$desktop"; then
-    echo "Another Zed Dev installation owns $desktop" >&2
+owns_desktop_entry() {
+    [[ -f "$1" && ! -L "$1" ]] &&
+        grep -Fxq -e "Exec=\"$launcher\" %F" -e "Exec=\"$previous_launcher\" %F" "$1"
+}
+
+if [[ -e "$desktop" || -L "$desktop" ]] && ! owns_desktop_entry "$desktop"; then
+    echo "Another installation owns $desktop" >&2
+    exit 1
+fi
+
+launcher_contents=$(cat <<'LAUNCHER'
+#!/bin/sh
+exec "$HOME/.local/opt/zed-studio/bin/zed" --user-data-dir "${XDG_DATA_HOME:-$HOME/.local/share}/zed-studio" "$@"
+LAUNCHER
+)
+if [[ -e "$launcher" || -L "$launcher" ]] &&
+    ! cmp -s "$launcher" <(printf '%s\n' "$launcher_contents"); then
+    echo "Another installation owns $launcher" >&2
     exit 1
 fi
 
@@ -24,7 +43,7 @@ build_dir="${CARGO_TARGET_DIR:-target}/release-fast"
 install -d "$app_dir/bin" "$app_dir/libexec" "$(dirname "$launcher")" "$(dirname "$desktop")"
 install -m 755 "$build_dir/zed" "$app_dir/libexec/zed-editor.new"
 install -m 755 "$build_dir/cli" "$app_dir/bin/zed.new"
-install -m 644 crates/zed/resources/app-icon-dev@2x.png "$app_dir/icon.png"
+install -m 644 assets/readme/zode-logo.png "$app_dir/icon.png"
 mv "$app_dir/libexec/zed-editor.new" "$app_dir/libexec/zed-editor"
 mv "$app_dir/bin/zed.new" "$app_dir/bin/zed"
 
@@ -32,20 +51,27 @@ if [[ ! -e "$settings" ]]; then
     install -Dm 600 assets/settings/studio.json "$settings"
 fi
 
-cat > "$launcher" <<'LAUNCHER'
-#!/bin/sh
-exec "$HOME/.local/opt/zed-studio/bin/zed" --user-data-dir "${XDG_DATA_HOME:-$HOME/.local/share}/zed-studio" "$@"
-LAUNCHER
+printf '%s\n' "$launcher_contents" > "$launcher"
 chmod 755 "$launcher"
 
-cat > "$desktop" <<DESKTOP
+desktop_temporary=$(mktemp "$desktop.XXXXXX")
+trap 'rm -f -- "$desktop_temporary"' EXIT
+cat > "$desktop_temporary" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Zed Studio
-GenericName=Text Editor
+Name=Zode
+GenericName=Code Editor
+Comment=Edit code with Zode
 Exec="$launcher" %F
 Icon=$app_dir/icon.png
-StartupWMClass=dev.zed.Zed-Dev
+StartupWMClass=$app_id
 Categories=Development;IDE;
+Keywords=zode;code;editor;
 Terminal=false
 DESKTOP
+chmod 644 "$desktop_temporary"
+mv -f -- "$desktop_temporary" "$desktop"
+
+if owns_desktop_entry "$previous_desktop"; then
+    rm -- "$previous_desktop"
+fi
