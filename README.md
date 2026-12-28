@@ -9,7 +9,19 @@ Zode is a Linux code editor based on [Zed](https://github.com/zed-industries/zed
 
 ## Install on Linux
 
-Clone the repository, install the build dependencies, and build Zode locally.
+Download [the Linux x86_64 ZIP](https://github.com/anzuu-dev/Zode/releases/latest/download/zode-linux-x86_64.zip) from [GitHub Releases](https://github.com/anzuu-dev/Zode/releases). The prebuilt package was tested on CachyOS x86_64 and requires glibc 2.44 or newer and compatible desktop libraries. It installs for your user account without Rust or `sudo`.
+
+```bash
+unzip zode-linux-x86_64.zip
+cd zode-linux-x86_64
+bash install.sh
+```
+
+Open **Zode** from the application menu. To open the current folder from a terminal, run `~/.local/bin/zode .`.
+
+### Build from source
+
+If the prebuilt package is incompatible with your Linux distribution, build from source.
 
 ```bash
 git clone https://github.com/anzuu-dev/Zode.git
@@ -18,11 +30,9 @@ cd Zode
 ./script/install-studio-linux
 ```
 
-Open **Zode** from the application menu. To open the current folder from a terminal, run `~/.local/bin/zode .`.
-
 ## Update an existing install
 
-After updating your checkout, run `./script/install-studio-linux` again and reopen Zode. The installer reuses settings from earlier Zed Studio installations, stored by default at `~/.local/share/zed-studio/config/settings.json`.
+Extract the new ZIP into a fresh folder, run `bash install.sh`, and reopen Zode. If you built from source, update your checkout and rerun `./script/install-studio-linux`. Both methods reuse your settings, stored by default at `~/.local/share/zed-studio/config/settings.json`.
 
 ## Upstream and licensing
 

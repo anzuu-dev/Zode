@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+installer_directory=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+prebuilt=false
+if [[ -d "$installer_directory/bin" || -d "$installer_directory/libexec" ]]; then
+    prebuilt=true
+    cd -- "$installer_directory"
+else
+    cd -- "$installer_directory/.."
+fi
 app_dir="$HOME/.local/opt/zed-studio"
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
 launcher="$HOME/.local/bin/zode"
@@ -32,17 +39,32 @@ if [[ -e "$launcher" || -L "$launcher" ]] &&
     exit 1
 fi
 
-export CARGO_PROFILE_RELEASE_FAST_DEBUG=0
-export CARGO_PROFILE_RELEASE_FAST_OPT_LEVEL=1
-RELEASE_VERSION=$(script/get-crate-version zed)
-export RELEASE_VERSION
-cargo build --locked --profile release-fast --jobs "${CARGO_BUILD_JOBS:-1}" \
-    -p zed --bin zed -p cli --bin cli --features cli/no-bundled-uninstall
+if [[ "$prebuilt" == true ]]; then
+    if [[ "$(uname -sm)" != 'Linux x86_64' ]]; then
+        echo 'This Zode package requires Linux on x86_64.' >&2
+        exit 1
+    fi
+    editor_binary=libexec/zed-editor
+    cli_binary=bin/zed
+    if ! "$editor_binary" --help >/dev/null || ! "$cli_binary" --version >/dev/null; then
+        echo 'The Zode binaries could not run. Check your system libraries or build from source.' >&2
+        exit 1
+    fi
+else
+    export CARGO_PROFILE_RELEASE_FAST_DEBUG=0
+    export CARGO_PROFILE_RELEASE_FAST_OPT_LEVEL=1
+    RELEASE_VERSION=$(script/get-crate-version zed)
+    export RELEASE_VERSION
+    cargo build --locked --profile release-fast --jobs "${CARGO_BUILD_JOBS:-1}" \
+        -p zed --bin zed -p cli --bin cli --features cli/no-bundled-uninstall
+    build_dir="${CARGO_TARGET_DIR:-target}/release-fast"
+    editor_binary="$build_dir/zed"
+    cli_binary="$build_dir/cli"
+fi
 
-build_dir="${CARGO_TARGET_DIR:-target}/release-fast"
 install -d "$app_dir/bin" "$app_dir/libexec" "$(dirname "$launcher")" "$(dirname "$desktop")"
-install -m 755 "$build_dir/zed" "$app_dir/libexec/zed-editor.new"
-install -m 755 "$build_dir/cli" "$app_dir/bin/zed.new"
+install -m 755 "$editor_binary" "$app_dir/libexec/zed-editor.new"
+install -m 755 "$cli_binary" "$app_dir/bin/zed.new"
 install -m 644 assets/readme/zode-logo.png "$app_dir/icon.png"
 mv "$app_dir/libexec/zed-editor.new" "$app_dir/libexec/zed-editor"
 mv "$app_dir/bin/zed.new" "$app_dir/bin/zed"
