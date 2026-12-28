@@ -590,6 +590,22 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.update_panel_zoom(panel, zoomed, window, cx);
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.serialize_workspace(window, cx);
+            })
+            .ok();
+        cx.notify();
+    }
+
+    pub(crate) fn update_panel_zoom(
+        &mut self,
+        panel: &AnyView,
+        zoomed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for entry in &mut self.panel_entries {
             if entry.panel.panel_id() == panel.entity_id() {
                 if zoomed != entry.panel.is_zoomed(window, cx) {
@@ -599,13 +615,6 @@ impl Dock {
                 entry.panel.set_zoomed(false, window, cx);
             }
         }
-
-        self.workspace
-            .update(cx, |workspace, cx| {
-                workspace.serialize_workspace(window, cx);
-            })
-            .ok();
-        cx.notify();
     }
 
     pub fn zoom_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1259,8 +1268,146 @@ impl Dock {
     }
 }
 
+impl Dock {
+    pub(crate) fn render_bottom_tabs(
+        &self,
+        zoomed: bool,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let mut tabs = self
+            .panel_entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.panel.enabled(cx))
+            .collect::<Vec<_>>();
+        let has_terminal = tabs
+            .iter()
+            .any(|(_, entry)| entry.panel.panel_key() == "TerminalPanel");
+        tabs.sort_by_key(|(_, entry)| match entry.panel.panel_key() {
+            "ProblemsPanel" => 0,
+            "OutputPanel" => 1,
+            "DebugConsolePanel" => 2,
+            "TerminalPanel" => 3,
+            _ => 4,
+        });
+        let tabs = tabs
+            .into_iter()
+            .map(|(index, entry)| {
+                let name = entry.panel.persistent_name();
+                let label = match entry.panel.panel_key() {
+                    "ProblemsPanel" => "Problems",
+                    "OutputPanel" => "Output",
+                    "DebugConsolePanel" => "Debug Console",
+                    "TerminalPanel" => "Terminal",
+                    _ => entry.panel.icon_tooltip(window, cx).unwrap_or(name),
+                };
+                let active = Some(index) == self.active_panel_index;
+                let workspace = self.workspace.clone();
+                let count = entry
+                    .panel
+                    .icon_label(window, cx)
+                    .and_then(|label| label.parse::<usize>().ok())
+                    .filter(|&count| count > 0);
+                div()
+                    .flex_none()
+                    .border_b_2()
+                    .border_color(if active {
+                        cx.theme().colors().border_focused
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new(name, label)
+                                    .label_size(LabelSize::Small)
+                                    .tab_index(0isize)
+                                    .toggle_state(active)
+                                    .on_click(move |_, window, cx| {
+                                        workspace
+                                            .update(cx, |workspace, cx| {
+                                                workspace.select_bottom_panel(name, window, cx)
+                                            })
+                                            .log_err();
+                                    }),
+                            )
+                            .children(count.map(CountBadge::new)),
+                    )
+            })
+            .collect::<Vec<_>>();
+        let workspace = self.workspace.clone();
+        h_flex()
+            .flex_none()
+            .h_8()
+            .px_1()
+            .gap_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .child(
+                h_flex()
+                    .id("bottom-panel-tabs")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            .when(has_terminal, |this| {
+                this.child(
+                    IconButton::new("bottom-panel-new-terminal", IconName::Plus)
+                        .tab_index(0isize)
+                        .aria_label("New Terminal")
+                        .tooltip(|_, cx| {
+                            Tooltip::for_action("New Terminal", &crate::NewTerminal::default(), cx)
+                        })
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::NewTerminal::default()), cx);
+                        }),
+                )
+            })
+            .child(
+                IconButton::new(
+                    "bottom-panel-zoom",
+                    if zoomed {
+                        IconName::Minimize
+                    } else {
+                        IconName::Maximize
+                    },
+                )
+                .tab_index(0isize)
+                .aria_label(if zoomed {
+                    "Restore Bottom Panel"
+                } else {
+                    "Maximize Bottom Panel"
+                })
+                .tooltip(Tooltip::text(if zoomed {
+                    "Restore Bottom Panel"
+                } else {
+                    "Maximize Bottom Panel"
+                }))
+                .on_click(move |_, window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            workspace.toggle_bottom_panel_zoom(window, cx)
+                        })
+                        .log_err();
+                }),
+            )
+            .child(
+                IconButton::new("bottom-panel-close", IconName::Close)
+                    .tab_index(0isize)
+                    .aria_label("Close Bottom Panel")
+                    .tooltip(Tooltip::text("Close Bottom Panel"))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::ToggleBottomDock), cx);
+                    }),
+            )
+    }
+}
+
 impl Render for Dock {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dispatch_context = Self::dispatch_context(cx);
         if let Some(entry) = self.visible_entry() {
             let position = self.position;
@@ -1343,11 +1490,14 @@ impl Render for Dock {
                     DockPosition::Right => this.border_l_1(),
                     DockPosition::Bottom => this.border_t_1(),
                 })
+                .when(position == DockPosition::Bottom, |this| {
+                    this.child(self.render_bottom_tabs(false, window, cx))
+                })
                 .child(
                     div()
                         .map(|this| match self.position().axis() {
                             Axis::Horizontal => this.w_full().h_full(),
-                            Axis::Vertical => this.h_full().w_full(),
+                            Axis::Vertical => this.flex_1().min_h_0().w_full().overflow_hidden(),
                         })
                         .child(
                             entry
@@ -1377,24 +1527,24 @@ impl PanelButtons {
             _settings_subscription: settings_subscription,
         }
     }
-}
 
-impl Render for PanelButtons {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dock = self.dock.read(cx);
+    pub(crate) fn buttons(
+        dock_entity: &Entity<Dock>,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(&'static str, gpui::AnyElement)> {
+        let dock = dock_entity.read(cx);
         let active_index = dock.active_panel_index;
         let is_open = dock.is_open;
         let dock_position = dock.position;
 
         let (menu_anchor, menu_attach) = match dock.position {
-            DockPosition::Left => (Anchor::BottomLeft, Anchor::TopLeft),
+            DockPosition::Left => (Anchor::TopLeft, Anchor::TopRight),
             DockPosition::Bottom | DockPosition::Right => (Anchor::BottomRight, Anchor::TopRight),
         };
 
-        let dock_entity = self.dock.clone();
         let workspace = dock.workspace.clone();
-        let mut buttons: Vec<_> = dock
-            .panel_entries
+        dock.panel_entries
             .iter()
             .enumerate()
             .filter_map(|(i, entry)| {
@@ -1430,7 +1580,8 @@ impl Render for PanelButtons {
                 let focus_handle = dock.panel_button_focus_handle(window, cx);
                 let icon_label = entry.panel.icon_label(window, cx);
 
-                Some(
+                Some((
+                    entry.panel.panel_key(),
                     right_click_menu(name)
                         .menu(move |window, cx| {
                             const POSITIONS: [DockPosition; 3] = [
@@ -1527,6 +1678,13 @@ impl Render for PanelButtons {
                             // tooltip when panel state changes (e.g., via keyboard shortcut)
                             let button = IconButton::new((name, is_active_button as u64), icon)
                                 .icon_size(IconSize::Small)
+                                .when(dock_position == DockPosition::Left, |button| {
+                                    button
+                                        .icon_size(IconSize::Custom(rems(1.5)))
+                                        .size(ButtonSize::Large)
+                                        .icon_color(Color::Muted)
+                                        .hover_color(Color::Default)
+                                })
                                 .toggle_state(is_active_button)
                                 .tab_index(0isize)
                                 .aria_label(icon_tooltip)
@@ -1543,36 +1701,51 @@ impl Render for PanelButtons {
                                     })
                                 });
 
-                            div().relative().child(button).when_some(
-                                icon_label
-                                    .clone()
-                                    .filter(|_| !is_active_button)
-                                    .and_then(|label| label.parse::<usize>().ok()),
-                                |this, count| this.child(CountBadge::new(count)),
-                            )
-                        }),
-                )
+                            let indicator = dock_position == DockPosition::Left && is_active_button;
+                            div()
+                                .relative()
+                                .when(indicator, |container| {
+                                    container.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_0()
+                                            .bottom_0()
+                                            .w(px(2.))
+                                            .bg(_cx.theme().colors().border_focused),
+                                    )
+                                })
+                                .when(dock_position == DockPosition::Left, |container| {
+                                    container.w(rems(3.15)).flex().justify_center()
+                                })
+                                .child(button)
+                                .when_some(
+                                    icon_label
+                                        .clone()
+                                        .filter(|_| !is_active_button || indicator)
+                                        .and_then(|label| label.parse::<usize>().ok()),
+                                    |this, count| this.child(CountBadge::new(count)),
+                                )
+                        })
+                        .into_any_element(),
+                ))
             })
-            .collect();
+            .collect()
+    }
+}
 
-        if dock_position == DockPosition::Right {
+impl Render for PanelButtons {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut buttons = Self::buttons(&self.dock, window, cx);
+        if self.dock.read(cx).position == DockPosition::Right {
             buttons.reverse();
         }
-
-        let has_buttons = !buttons.is_empty();
-
         h_flex()
             .gap_1()
-            .when(
-                has_buttons
-                    && (dock.position == DockPosition::Bottom
-                        || dock.position == DockPosition::Right),
-                |this| this.child(Divider::vertical().color(DividerColor::Border)),
-            )
-            .children(buttons)
-            .when(has_buttons && dock.position == DockPosition::Left, |this| {
+            .when(!buttons.is_empty(), |this| {
                 this.child(Divider::vertical().color(DividerColor::Border))
             })
+            .children(buttons.into_iter().map(|(_, button)| button))
     }
 }
 

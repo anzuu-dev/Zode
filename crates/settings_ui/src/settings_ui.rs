@@ -2931,6 +2931,7 @@ impl SettingsWindow {
             .role(Role::Group)
             .aria_label("Settings File")
             .w_full()
+            .flex_wrap()
             .gap_1()
             .justify_between()
             .track_focus(&self.files_focus_handle)
@@ -3086,13 +3087,14 @@ impl SettingsWindow {
             .py_1()
             .pl_1p5()
             .pr_0p5()
-            .h_7()
+            .h_8()
             .mb_3()
             .gap_1p5()
-            .rounded_sm()
+            .rounded_md()
             .bg(cx.theme().colors().editor_background)
             .border_1()
             .border_color(cx.theme().colors().border)
+            .focus(|style| style.border_color(cx.theme().colors().border_focused))
             .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted))
             .child(self.search_bar.clone())
             .when(has_query, |this| {
@@ -3676,8 +3678,12 @@ impl SettingsWindow {
                         .px_8()
                         .when(settings_window.sub_page_stack.is_empty(), |element| {
                             element.when_some(root_nav_label, |element, title| {
-                                element
-                                    .child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
+                                element.child(
+                                    div()
+                                        .mt_2()
+                                        .mb_3()
+                                        .child(Headline::new(title).size(HeadlineSize::Medium)),
+                                )
                             })
                         })
                         .into_any_element();
@@ -4171,18 +4177,25 @@ impl SettingsWindow {
                 window.focus_prev(cx);
             }))
             .track_focus(&self.content_focus_handle.focus_handle(cx))
-            .pt_6()
-            .gap_4()
+            .gap_3()
             .flex_1()
             .min_w_0()
             .bg(cx.theme().colors().editor_background)
             .child(
                 v_flex()
-                    .px_8()
+                    .flex_shrink_0()
                     .gap_2()
-                    .child(page_header)
-                    .child(warning_banner)
-                    .child(restricted_banner),
+                    .child(
+                        div()
+                            .px_8()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border)
+                            .bg(cx.theme().colors().toolbar_background)
+                            .child(page_header),
+                    )
+                    .child(div().px_8().child(warning_banner))
+                    .child(div().px_8().child(restricted_banner)),
             )
             .child(
                 div()

@@ -14,7 +14,8 @@ use lsp::{
 use project::{
     LanguageServerStatus, Project,
     lsp_store::log_store::{
-        self, Event, LanguageServerKind, LanguageServerLogKey, LogKind, LogStore, Message,
+        self, Event, GlobalLogStore, LanguageServerKind, LanguageServerLogKey, LogKind, LogStore,
+        Message,
     },
     search::SearchQuery,
 };
@@ -137,9 +138,107 @@ actions!(
     dev,
     [
         /// Opens the language server protocol logs viewer.
-        OpenLanguageServerLogs
+        OpenLanguageServerLogs,
+        /// Toggles the language server output panel.
+        ToggleOutputPanel,
     ]
 );
+
+pub struct OutputPanel {
+    view: Entity<LspLogView>,
+    toolbar: Entity<LspLogToolbarItemView>,
+    zoomed: bool,
+}
+
+impl OutputPanel {
+    pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        let Some(store) = cx
+            .try_global::<GlobalLogStore>()
+            .map(|store| store.0.clone())
+        else {
+            return;
+        };
+        let project = workspace.project().clone();
+        let view = cx.new(|cx| LspLogView::new(project, store, window, cx));
+        let panel = cx.new(|cx| {
+            let toolbar = cx.new(|cx| LspLogToolbarItemView {
+                log_view: Some(view.clone()),
+                _log_view_subscription: Some(cx.observe(&view, |_, _, cx| cx.notify())),
+            });
+            Self {
+                view,
+                toolbar,
+                zoomed: false,
+            }
+        });
+        workspace.add_panel(panel, window, cx);
+        workspace.register_action(|workspace, _: &ToggleOutputPanel, window, cx| {
+            workspace.toggle_panel_focus::<Self>(window, cx);
+        });
+    }
+}
+
+impl EventEmitter<workspace::dock::PanelEvent> for OutputPanel {}
+
+impl Focusable for OutputPanel {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.view.focus_handle(cx)
+    }
+}
+
+impl workspace::Panel for OutputPanel {
+    fn persistent_name() -> &'static str {
+        "OutputPanel"
+    }
+    fn panel_key() -> &'static str {
+        "OutputPanel"
+    }
+    fn position(&self, _: &Window, _: &App) -> workspace::dock::DockPosition {
+        workspace::dock::DockPosition::Bottom
+    }
+    fn position_is_valid(&self, position: workspace::dock::DockPosition) -> bool {
+        position == workspace::dock::DockPosition::Bottom
+    }
+    fn set_position(
+        &mut self,
+        _: workspace::dock::DockPosition,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+    fn default_size(&self, _: &Window, _: &App) -> Pixels {
+        px(240.)
+    }
+    fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
+        Some(IconName::ListTree)
+    }
+    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+        Some("Language Server Output")
+    }
+    fn toggle_action(&self) -> Box<dyn gpui::Action> {
+        Box::new(ToggleOutputPanel)
+    }
+    fn activation_priority(&self) -> u32 {
+        31
+    }
+    fn is_zoomed(&self, _: &Window, _: &App) -> bool {
+        self.zoomed
+    }
+    fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoomed = zoomed;
+        cx.notify();
+    }
+}
+
+impl Render for OutputPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus_handle(cx))
+            .child(div().flex_none().px_2().child(self.toolbar.clone()))
+            .child(div().flex_1().min_h_0().child(self.view.clone()))
+    }
+}
 
 pub fn init(on_headless_host: bool, cx: &mut App) {
     let log_store = log_store::init(on_headless_host, cx);

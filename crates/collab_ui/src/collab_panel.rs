@@ -3919,6 +3919,11 @@ impl Panel for CollabPanel {
             .then_some(ui::IconName::UserGroup)
     }
 
+    fn icon_label(&self, _: &Window, cx: &App) -> Option<String> {
+        let unread = self.notification_store.read(cx).unread_count();
+        (unread > 0).then(|| unread.to_string())
+    }
+
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
         Some("Collab Panel")
     }

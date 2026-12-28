@@ -39,6 +39,7 @@ pub const POPOVER_Y_PADDING: Pixels = px(8.);
 pub struct Popover {
     children: SmallVec<[AnyElement; 2]>,
     aside: Option<AnyElement>,
+    medium_radius: bool,
 }
 
 impl RenderOnce for Popover {
@@ -49,6 +50,7 @@ impl RenderOnce for Popover {
             .child(
                 v_flex()
                     .elevation_2(cx)
+                    .when(self.medium_radius, |this| this.rounded_md())
                     .py(POPOVER_Y_PADDING / 2.)
                     .child(div().children(self.children)),
             )
@@ -56,6 +58,7 @@ impl RenderOnce for Popover {
                 this.child(
                     v_flex()
                         .elevation_2(cx)
+                        .when(self.medium_radius, |this| this.rounded_md())
                         .bg(cx.theme().colors().surface_background)
                         .px_1()
                         .child(aside),
@@ -75,7 +78,13 @@ impl Popover {
         Self {
             children: SmallVec::new(),
             aside: None,
+            medium_radius: false,
         }
+    }
+
+    pub fn rounded_md(mut self) -> Self {
+        self.medium_radius = true;
+        self
     }
 
     pub fn aside(mut self, aside: impl IntoElement) -> Self

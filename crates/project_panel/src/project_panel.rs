@@ -147,6 +147,8 @@ pub struct ProjectPanel {
     // An update loop that keeps incrementing/decrementing scroll offset while there is a dragged entry that's
     // hovered over the start/end of a list.
     hover_scroll_task: Option<Task<()>>,
+    sticky_scroll_offset: Pixels,
+    align_sticky_rows: Option<Task<()>>,
     rendered_entries_len: usize,
     folded_directory_drag_target: Option<FoldedDirectoryDragTarget>,
     drag_target_entry: Option<DragTarget>,
@@ -895,6 +897,8 @@ impl ProjectPanel {
             let mut this = Self {
                 project: project.clone(),
                 hover_scroll_task: None,
+                sticky_scroll_offset: Pixels::ZERO,
+                align_sticky_rows: None,
                 fs: workspace.app_state().fs.clone(),
                 focus_handle,
                 rendered_entries_len: 0,
@@ -6186,13 +6190,13 @@ impl ProjectPanel {
         let depth = details.depth;
         let worktree_id = details.worktree_id;
 
-        let bg_color = if is_marked {
+        let bg_color = if is_marked || is_active {
             item_colors.marked
         } else {
             item_colors.default
         };
 
-        let bg_hover_color = if is_marked {
+        let bg_hover_color = if is_marked || is_active {
             item_colors.marked
         } else {
             item_colors.hover
@@ -7596,6 +7600,41 @@ impl Render for ProjectPanel {
             }
         };
 
+        let offset = self.scroll_handle.offset().y;
+        if offset != self.sticky_scroll_offset {
+            self.sticky_scroll_offset = offset;
+            self.align_sticky_rows = (show_sticky_entries && !cx.has_active_drag()).then(|| {
+                cx.spawn(async move |panel, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(160))
+                        .await;
+                    panel
+                        .update(cx, |panel, cx| {
+                            let scroll = &panel.scroll_handle;
+                            let mut current = scroll.offset();
+                            if current.y != offset
+                                || cx.has_active_drag()
+                                || panel.mouse_down
+                                || !ProjectPanelSettings::get_global(cx).sticky_scroll
+                                || current.y <= -scroll.max_offset().y
+                            {
+                                return;
+                            }
+                            if let Some(height) = panel.entry_row_height() {
+                                let aligned = height * (offset / height).round();
+                                if aligned != offset && aligned >= -scroll.max_offset().y {
+                                    current.y = aligned;
+                                    panel.sticky_scroll_offset = aligned;
+                                    scroll.set_offset(current);
+                                    cx.notify();
+                                }
+                            }
+                        })
+                        .log_err();
+                })
+            });
+        }
+
         // Trashing, undo, and redo rely on the `TrashProjectEntry` and
         // `RestoreProjectEntry` messages, which older collab hosts can't
         // decode, with the operation silently never completing. As such, we
@@ -7780,6 +7819,108 @@ impl Render for ProjectPanel {
                 .track_focus(&self.focus_handle(cx))
                 .child(
                     v_flex()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .flex_none()
+                                .h(ui::Tab::container_height(cx))
+                                .border_b_1()
+                                .border_color(cx.theme().colors().border)
+                                .pl_3()
+                                .pr_1()
+                                .gap_0p5()
+                                .child(
+                                    div().flex_1().min_w_0().overflow_hidden().child(
+                                        Label::new("EXPLORER")
+                                            .size(LabelSize::Small)
+                                            .weight(gpui::FontWeight::SEMIBOLD)
+                                            .truncate(),
+                                    ),
+                                )
+                                .when(!project.is_read_only(cx), |header| {
+                                    header
+                                        .child(
+                                            IconButton::new("new-file", IconName::Plus)
+                                                .icon_size(IconSize::Small)
+                                                .tab_index(0isize)
+                                                .aria_label("New File")
+                                                .tooltip(|_, cx| {
+                                                    Tooltip::for_action("New File", &NewFile, cx)
+                                                })
+                                                .on_click(cx.listener(|panel, _, window, cx| {
+                                                    panel.new_file(&NewFile, window, cx)
+                                                })),
+                                        )
+                                        .child(
+                                            IconButton::new("new-folder", IconName::FolderAdd)
+                                                .icon_size(IconSize::Small)
+                                                .tab_index(0isize)
+                                                .aria_label("New Folder")
+                                                .tooltip(|_, cx| {
+                                                    Tooltip::for_action(
+                                                        "New Folder",
+                                                        &NewDirectory,
+                                                        cx,
+                                                    )
+                                                })
+                                                .on_click(cx.listener(|panel, _, window, cx| {
+                                                    panel.new_directory(&NewDirectory, window, cx)
+                                                })),
+                                        )
+                                })
+                                .when(is_local, |header| {
+                                    header.child(
+                                        IconButton::new("refresh-explorer", IconName::RotateCw)
+                                            .icon_size(IconSize::Small)
+                                            .tab_index(0isize)
+                                            .aria_label("Refresh Explorer")
+                                            .tooltip(Tooltip::text("Refresh Explorer"))
+                                            .on_click(cx.listener(|panel, _, _, cx| {
+                                                for worktree in
+                                                    panel.project.read(cx).visible_worktrees(cx)
+                                                {
+                                                    if let Some(local) =
+                                                        worktree.read(cx).as_local()
+                                                    {
+                                                        drop(local.refresh_entries_for_paths(
+                                                            vec![RelPath::empty().into()],
+                                                        ));
+                                                    }
+                                                }
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    IconButton::new("collapse-all", IconName::ListCollapse)
+                                        .icon_size(IconSize::Small)
+                                        .tab_index(0isize)
+                                        .aria_label("Collapse All")
+                                        .tooltip(|_, cx| {
+                                            Tooltip::for_action(
+                                                "Collapse All",
+                                                &CollapseAllEntries,
+                                                cx,
+                                            )
+                                        })
+                                        .on_click(cx.listener(|panel, _, window, cx| {
+                                            panel.collapse_all_entries(
+                                                &CollapseAllEntries,
+                                                window,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                                .child(
+                                    IconButton::new("explorer-more", IconName::Ellipsis)
+                                        .icon_size(IconSize::Small)
+                                        .tab_index(0isize)
+                                        .aria_label("More Explorer Actions")
+                                        .tooltip(Tooltip::text("More Explorer Actions"))
+                                        .on_click(cx.listener(|panel, _, window, cx| {
+                                            panel.open_context_menu(&OpenContextMenu, window, cx);
+                                        })),
+                                ),
+                        )
                         .child(
                             uniform_list("entries", item_count, {
                                 cx.processor(|this, range: Range<usize>, window, cx| {

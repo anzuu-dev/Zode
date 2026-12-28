@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+app_dir="$HOME/.local/opt/zed-studio"
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+launcher="$HOME/.local/bin/zed-studio"
+desktop="$data_dir/applications/dev.zed.Zed-Dev.desktop"
+settings="$data_dir/zed-studio/config/settings.json"
+
+if [[ -e "$desktop" ]] && ! grep -Fxq 'Name=Zed Studio' "$desktop"; then
+    echo "Another Zed Dev installation owns $desktop" >&2
+    exit 1
+fi
+
+export CARGO_PROFILE_RELEASE_FAST_DEBUG=0
+export CARGO_PROFILE_RELEASE_FAST_OPT_LEVEL=1
+RELEASE_VERSION=$(script/get-crate-version zed)
+export RELEASE_VERSION
+cargo build --locked --profile release-fast --jobs "${CARGO_BUILD_JOBS:-1}" \
+    -p zed --bin zed -p cli --bin cli --features cli/no-bundled-uninstall
+
+build_dir="${CARGO_TARGET_DIR:-target}/release-fast"
+install -d "$app_dir/bin" "$app_dir/libexec" "$(dirname "$launcher")" "$(dirname "$desktop")"
+install -m 755 "$build_dir/zed" "$app_dir/libexec/zed-editor.new"
+install -m 755 "$build_dir/cli" "$app_dir/bin/zed.new"
+install -m 644 crates/zed/resources/app-icon-dev@2x.png "$app_dir/icon.png"
+mv "$app_dir/libexec/zed-editor.new" "$app_dir/libexec/zed-editor"
+mv "$app_dir/bin/zed.new" "$app_dir/bin/zed"
+
+if [[ ! -e "$settings" ]]; then
+    install -Dm 600 assets/settings/studio.json "$settings"
+fi
+
+cat > "$launcher" <<'LAUNCHER'
+#!/bin/sh
+exec "$HOME/.local/opt/zed-studio/bin/zed" --user-data-dir "${XDG_DATA_HOME:-$HOME/.local/share}/zed-studio" "$@"
+LAUNCHER
+chmod 755 "$launcher"
+
+cat > "$desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Zed Studio
+GenericName=Text Editor
+Exec="$launcher" %F
+Icon=$app_dir/icon.png
+StartupWMClass=dev.zed.Zed-Dev
+Categories=Development;IDE;
+Terminal=false
+DESKTOP

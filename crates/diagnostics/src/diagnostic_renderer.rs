@@ -6,11 +6,11 @@ use editor::{
     hover_popover::diagnostics_markdown_style,
 };
 use gpui::{AppContext, Entity, Focusable, WeakEntity};
-use language::{BufferId, Diagnostic, DiagnosticEntryRef, LanguageRegistry};
+use language::{Buffer, BufferId, Diagnostic, DiagnosticEntryRef, LanguageRegistry};
 use lsp::DiagnosticSeverity;
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement};
 use settings::Settings;
-use text::Point;
+use text::{Point, ToPoint};
 use theme_settings::ThemeSettings;
 use ui::{CopyButton, prelude::*};
 use util::maybe;
@@ -157,7 +157,7 @@ impl editor::DiagnosticRenderer for DiagnosticRenderer {
                     ),
                     height: Some(1),
                     style: BlockStyle::Flex,
-                    render: Arc::new(move |bcx| block.render_block(editor.clone(), bcx)),
+                    render: Arc::new(move |bcx| block.render_block(editor.clone(), None, bcx)),
                     priority: 1,
                 }
             })
@@ -205,9 +205,22 @@ pub(crate) struct DiagnosticBlock {
 }
 
 impl DiagnosticBlock {
-    pub fn render_block(&self, editor: WeakEntity<Editor>, bcx: &BlockContext) -> AnyElement {
+    pub fn render_block(
+        &self,
+        editor: WeakEntity<Editor>,
+        source: Option<(&Entity<Buffer>, text::Anchor)>,
+        bcx: &BlockContext,
+    ) -> AnyElement {
         let cx = &bcx.app;
         let status_colors = cx.theme().status();
+        let location = source.map(|(buffer, anchor)| {
+            let point = anchor.to_point(buffer.read(cx).as_text_snapshot());
+            format!("Line {}", u64::from(point.row) + 1)
+        });
+        let copy_message = match &location {
+            Some(location) => format!("{} ({location})", self.copy_message).into(),
+            None => self.copy_message.clone(),
+        };
 
         let max_width = bcx.em_width * 120.;
 
@@ -243,6 +256,9 @@ impl DiagnosticBlock {
             .line_height(line_height)
             .bg(background_color)
             .border_color(border_color)
+            .when_some(location, |element, location| {
+                element.child(Label::new(location).size(LabelSize::Small))
+            })
             .child(
                 div().flex_1().min_w_0().child(
                     MarkdownElement::new(
@@ -265,10 +281,7 @@ impl DiagnosticBlock {
                     }),
                 ),
             )
-            .child(
-                CopyButton::new(copy_button_id, self.copy_message.clone())
-                    .tooltip_label("Copy Diagnostic"),
-            )
+            .child(CopyButton::new(copy_button_id, copy_message).tooltip_label("Copy Diagnostic"))
             .into_any_element()
     }
 

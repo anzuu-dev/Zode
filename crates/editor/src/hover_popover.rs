@@ -1573,6 +1573,7 @@ impl InfoPopover {
             .id("info_popover")
             .occlude()
             .elevation_2(cx)
+            .rounded_md()
             .when(debugger_hover_only, |this| this.flex().flex_col())
             .child(
                 canvas(
@@ -1718,6 +1719,7 @@ impl DiagnosticPopover {
             .id("diagnostic")
             .occlude()
             .elevation_2_borderless(cx)
+            .rounded_md()
             .child(
                 canvas(
                     {
@@ -1765,7 +1767,7 @@ impl DiagnosticPopover {
                     .bg(self.background_color)
                     .border_1()
                     .border_color(self.border_color)
-                    .rounded_lg()
+                    .rounded_md()
                     .child(
                         div()
                             .id("diagnostic-content-container")

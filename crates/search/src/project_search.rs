@@ -56,8 +56,9 @@ use ui::{
 };
 use util::{ResultExt as _, paths::PathMatcher};
 use workspace::{
-    DeploySearch, ItemNavHistory, NewSearch, ToolbarItemEvent, ToolbarItemLocation,
+    DeploySearch, ItemNavHistory, NewSearch, Panel, ToolbarItemEvent, ToolbarItemLocation,
     ToolbarItemView, Workspace, WorkspaceId,
+    dock::{DockPosition, PanelEvent},
     item::{Item, ItemBufferKind, ItemEvent, ItemHandle, SaveOptions},
     searchable::{Direction, SearchEvent, SearchToken, SearchableItem, SearchableItemHandle},
 };
@@ -74,7 +75,9 @@ actions!(
         /// Toggles collapse/expand state of all search result excerpts.
         ToggleAllSearchResults,
         /// Open a text picker showing the current result in a modal.
-        OpenTextFinder
+        OpenTextFinder,
+        /// Toggles focus on the project search sidebar.
+        ToggleSearchSidebar
     ]
 );
 
@@ -364,6 +367,7 @@ pub struct ProjectSearchView {
     query_editor: Entity<Editor>,
     replacement_editor: Entity<Editor>,
     results_editor: Entity<Editor>,
+    sidebar: bool,
     pub(crate) search_options: SearchOptions,
     panels_with_errors: HashMap<InputPanel, String>,
     active_match_index: Option<usize>,
@@ -390,6 +394,154 @@ pub struct ProjectSearchSettings {
 pub struct ProjectSearchBar {
     active_project_search: Option<Entity<ProjectSearchView>>,
     subscription: Option<Subscription>,
+    sidebar: bool,
+}
+
+pub struct SearchSidebar {
+    focus_handle: FocusHandle,
+    search: Entity<ProjectSearchView>,
+    bar: Entity<ProjectSearchBar>,
+}
+
+impl SearchSidebar {
+    pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        let weak_workspace = cx.entity().downgrade();
+        let project = workspace.project().clone();
+        let model = cx.new(|cx| ProjectSearch::new(project, weak_workspace.clone(), cx));
+        let search = cx.new(|cx| ProjectSearchView::new(weak_workspace, model, window, cx, None));
+        search.update(cx, |search, cx| {
+            search.sidebar = true;
+            search.added_to_workspace(workspace, window, cx);
+            search
+                .results_editor
+                .update(cx, |editor, _| editor.set_read_only(true));
+        });
+        let sidebar = cx.new(|cx| {
+            let bar = cx.new(|cx| ProjectSearchBar {
+                subscription: Some(cx.observe(&search, |_, _, cx| cx.notify())),
+                active_project_search: Some(search.clone()),
+                sidebar: true,
+            });
+            Self {
+                focus_handle: cx.focus_handle(),
+                search,
+                bar,
+            }
+        });
+        workspace.add_panel(sidebar, window, cx);
+        workspace.register_action(|workspace, _: &ToggleSearchSidebar, window, cx| {
+            workspace.toggle_panel_focus::<Self>(window, cx);
+        });
+    }
+}
+
+impl EventEmitter<PanelEvent> for SearchSidebar {}
+
+impl Focusable for SearchSidebar {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Panel for SearchSidebar {
+    fn persistent_name() -> &'static str {
+        "SearchSidebar"
+    }
+    fn panel_key() -> &'static str {
+        "SearchSidebar"
+    }
+    fn position(&self, _: &Window, _: &App) -> DockPosition {
+        DockPosition::Left
+    }
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        position == DockPosition::Left
+    }
+    fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
+    fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.read(cx).query_editor.focus_handle(cx)
+    }
+    fn default_size(&self, _: &Window, _: &App) -> Pixels {
+        px(300.)
+    }
+    fn icon(&self, _: &Window, cx: &App) -> Option<IconName> {
+        EditorSettings::get_global(cx)
+            .search
+            .button
+            .then_some(crate::search_status_button::SEARCH_ICON)
+    }
+    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+        Some("Project Search")
+    }
+    fn toggle_action(&self) -> Box<dyn Action> {
+        Box::new(ToggleSearchSidebar)
+    }
+    fn activation_priority(&self) -> u32 {
+        20
+    }
+    fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
+        Some(workspace::HideStatusItem::new(|settings| {
+            settings.editor.search.get_or_insert_default().button = Some(false);
+        }))
+    }
+}
+
+impl Render for SearchSidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.search
+                    .update(cx, |search, cx| search.focus_query_editor(window, cx));
+            }))
+            .child(
+                h_flex()
+                    .h_8()
+                    .flex_none()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border)
+                    .justify_between()
+                    .child(Label::new("SEARCH").size(LabelSize::Small))
+                    .child(
+                        IconButton::new("open-search-tab", IconName::ArrowUpRight)
+                            .tab_index(0isize)
+                            .aria_label("Open Search in Editor")
+                            .tooltip(Tooltip::text("Open Search in Editor"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let search = this.search.read(cx);
+                                let options = search.search_options;
+                                let action = DeploySearch {
+                                    query: Some(search.search_query_text(cx)),
+                                    included_files: search
+                                        .filters_enabled
+                                        .then(|| search.included_files_editor.read(cx).text(cx)),
+                                    excluded_files: search
+                                        .filters_enabled
+                                        .then(|| search.excluded_files_editor.read(cx).text(cx)),
+                                    regex: Some(options.contains(SearchOptions::REGEX)),
+                                    case_sensitive: Some(
+                                        options.contains(SearchOptions::CASE_SENSITIVE),
+                                    ),
+                                    whole_word: Some(options.contains(SearchOptions::WHOLE_WORD)),
+                                    include_ignored: Some(
+                                        options.contains(SearchOptions::INCLUDE_IGNORED),
+                                    ),
+                                    ..Default::default()
+                                };
+                                window.dispatch_action(Box::new(action), cx);
+                            })),
+                    ),
+            )
+            .child(div().p_2().flex_none().child(self.bar.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.search.clone()),
+            )
+    }
 }
 
 impl ProjectSearch {
@@ -1057,6 +1209,11 @@ impl Render for ProjectSearchView {
             div()
                 .key_context(key_context)
                 .on_action(cx.listener(Self::open_text_finder))
+                .when(self.sidebar, |this| {
+                    this.on_action(cx.listener(|search, _: &ToggleFocus, window, cx| {
+                        search.focus_query_editor(window, cx);
+                    }))
+                })
                 .flex_1()
                 .size_full()
                 .track_focus(&self.focus_handle(cx))
@@ -1085,7 +1242,9 @@ impl Render for ProjectSearchView {
                 .child(Label::new(heading_text).size(LabelSize::Large));
 
             let page_content: Option<AnyElement> = match model.search_state {
-                SearchState::Idle => Some(self.landing_text_minor(cx).into_any_element()),
+                SearchState::Idle if !self.sidebar => {
+                    Some(self.landing_text_minor(cx).into_any_element())
+                }
                 _ if model.search_state.no_results_so_far() => Some(
                     Label::new("No results found in this project for the provided query")
                         .size(LabelSize::Small)
@@ -1315,7 +1474,9 @@ impl ProjectSearchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        TextFinder::open_from_project_search(cx.entity(), window, cx).detach();
+        if !self.sidebar {
+            TextFinder::open_from_project_search(cx.entity(), window, cx).detach();
+        }
     }
 
     fn toggle_filters(&mut self, cx: &mut Context<Self>) {
@@ -1704,6 +1865,7 @@ impl ProjectSearchView {
             entity,
             query_editor,
             results_editor,
+            sidebar: false,
             search_options: options,
             panels_with_errors: HashMap::default(),
             active_match_index: None,
@@ -2679,6 +2841,7 @@ impl ProjectSearchBar {
         Self {
             active_project_search: None,
             subscription: None,
+            sidebar: false,
         }
     }
 
@@ -3032,6 +3195,9 @@ impl ProjectSearchBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.sidebar {
+            return;
+        }
         let Some(search) = &self.active_project_search else {
             tracing::warn!("active_project_search was none");
             return;
@@ -3053,10 +3219,17 @@ impl Render for ProjectSearchBar {
         let input_width = SearchInputWidth::calc_width(container_width);
 
         let input_base_styles = |panel: InputPanel| {
-            input_base_styles(search.border_color_for(panel, cx), |div| match panel {
-                InputPanel::Query | InputPanel::Replacement => div.w(input_width),
-                InputPanel::Include | InputPanel::Exclude => div.flex_grow_1(),
+            input_base_styles(search.border_color_for(panel, cx), |div| {
+                if self.sidebar {
+                    div.w_full()
+                } else {
+                    match panel {
+                        InputPanel::Query | InputPanel::Replacement => div.w(input_width),
+                        InputPanel::Include | InputPanel::Exclude => div.flex_grow_1(),
+                    }
+                }
             })
+            .when(self.sidebar, |this| this.min_w_0())
         };
         let theme_colors = cx.theme().colors();
         let project_search = search.entity.read(cx);
@@ -3195,7 +3368,7 @@ impl Render for ProjectSearchBar {
 
         let mode_column = h_flex()
             .gap_1()
-            .min_w_64()
+            .when(!self.sidebar, |this| this.min_w_64())
             .child(
                 IconButton::new("project-search-filter-button", IconName::Filter)
                     .shape(IconButtonShape::Square)
@@ -3223,19 +3396,21 @@ impl Render for ProjectSearchBar {
                         }
                     }),
             )
-            .child(render_local_action_button(
-                "project-search",
-                IconName::Replace,
-                self.active_project_search
-                    .as_ref()
-                    .map(|search| search.read(cx).replace_enabled)
-                    .and_then(|enabled| enabled.then_some(ActionButtonState::Toggled)),
-                "Toggle Replace",
-                &ToggleReplace,
-                focus_handle.clone(),
-                cx,
-                Self::toggle_replace,
-            ))
+            .when(!self.sidebar, |column| {
+                column.child(render_local_action_button(
+                    "project-search",
+                    IconName::Replace,
+                    self.active_project_search
+                        .as_ref()
+                        .map(|search| search.read(cx).replace_enabled)
+                        .and_then(|enabled| enabled.then_some(ActionButtonState::Toggled)),
+                    "Toggle Replace",
+                    &ToggleReplace,
+                    focus_handle.clone(),
+                    cx,
+                    Self::toggle_replace,
+                ))
+            })
             .child(matches_column);
 
         let is_collapsed = search.results_editor.read(cx).has_any_buffer_folded(cx);
@@ -3259,13 +3434,21 @@ impl Render for ProjectSearchBar {
                 }
             }));
 
-        let search_line = h_flex()
-            .pl_0p5()
-            .w_full()
-            .gap_2()
-            .child(expand_button)
-            .child(query_column)
-            .child(mode_column);
+        let search_line = h_flex().pl_0p5().w_full().gap_2().map(|line| {
+            if self.sidebar {
+                line.flex_col().items_start().child(query_column).child(
+                    h_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(expand_button)
+                        .child(mode_column),
+                )
+            } else {
+                line.child(expand_button)
+                    .child(query_column)
+                    .child(mode_column)
+            }
+        });
 
         let replace_line = search.replace_enabled.then(|| {
             let replace_column = input_base_styles(InputPanel::Replacement).child(
@@ -3278,7 +3461,7 @@ impl Render for ProjectSearchBar {
 
             let focus_handle = search.replacement_editor.read(cx).focus_handle(cx);
             let replace_actions = h_flex()
-                .min_w_64()
+                .when(!self.sidebar, |this| this.min_w_64())
                 .gap_1()
                 .child(render_local_action_button(
                     "project-search-replace-button",
@@ -3304,7 +3487,8 @@ impl Render for ProjectSearchBar {
             h_flex()
                 .w_full()
                 .gap_2()
-                .child(alignment_element())
+                .when(self.sidebar, |this| this.flex_col().items_start())
+                .when(!self.sidebar, |this| this.child(alignment_element()))
                 .child(replace_column)
                 .child(replace_actions)
         });
@@ -3328,7 +3512,7 @@ impl Render for ProjectSearchBar {
                 .child(render_text_input(&search.excluded_files_editor, None, cx));
             let mode_column = h_flex()
                 .gap_1()
-                .min_w_64()
+                .when(!self.sidebar, |this| this.min_w_64())
                 .child(
                     IconButton::new("project-search-opened-only", IconName::FolderSearch)
                         .shape(IconButtonShape::Square)
@@ -3347,10 +3531,17 @@ impl Render for ProjectSearchBar {
             h_flex()
                 .w_full()
                 .gap_2()
-                .child(alignment_element())
+                .when(self.sidebar, |this| this.flex_col().items_start())
+                .when(!self.sidebar, |this| this.child(alignment_element()))
                 .child(
                     h_flex()
-                        .w(input_width)
+                        .map(|this| {
+                            if self.sidebar {
+                                this.w_full().flex_col()
+                            } else {
+                                this.w(input_width)
+                            }
+                        })
                         .gap_2()
                         .child(include)
                         .child(exclude),
@@ -3405,7 +3596,9 @@ impl Render for ProjectSearchBar {
             .capture_action(cx.listener(Self::backtab))
             .on_action(cx.listener(|this, action, window, cx| this.confirm(action, window, cx)))
             .on_action(cx.listener(|this, action, window, cx| {
-                this.toggle_replace(action, window, cx);
+                if !this.sidebar {
+                    this.toggle_replace(action, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleWholeWord, window, cx| {
                 this.toggle_search_option(SearchOptions::WHOLE_WORD, window, cx);
@@ -3414,10 +3607,14 @@ impl Render for ProjectSearchBar {
                 this.toggle_search_option(SearchOptions::CASE_SENSITIVE, window, cx);
             }))
             .on_action(cx.listener(|this, action, window, cx| {
-                this.replace_next(action, window, cx);
+                if !this.sidebar {
+                    this.replace_next(action, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, action, window, cx| {
-                this.replace_all(action, window, cx);
+                if !this.sidebar {
+                    this.replace_all(action, window, cx);
+                }
             }))
             .when(search.filters_enabled, |this| {
                 this.on_action(cx.listener(|this, _: &ToggleIncludeIgnored, window, cx| {
@@ -3579,6 +3776,46 @@ pub mod tests {
     use util::{path, paths::PathStyle, rel_path::rel_path};
     use util_macros::perf;
     use workspace::{DeploySearch, MultiWorkspace, SaveIntent};
+
+    #[gpui::test]
+    async fn test_search_sidebar_toggles_focus_between_query_and_results(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/project"), json!({"notes.txt": "hello sidebar"}))
+            .await;
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        let search = workspace.update_in(cx, |workspace, window, cx| {
+            SearchSidebar::install(workspace, window, cx);
+            workspace.toggle_panel_focus::<SearchSidebar>(window, cx);
+            workspace
+                .panel::<SearchSidebar>(cx)
+                .expect("search sidebar should be installed")
+                .read(cx)
+                .search
+                .clone()
+        });
+        search.update_in(cx, |search, window, cx| {
+            search.query_editor.update(cx, |editor, cx| {
+                editor.set_text("sidebar", window, cx);
+            });
+            search.search(SearchMode::OnType, cx);
+        });
+        cx.run_until_parked();
+
+        cx.dispatch_action(ToggleFocus);
+        search.update_in(cx, |search, window, cx| {
+            assert!(search.results_editor.focus_handle(cx).is_focused(window));
+        });
+
+        cx.dispatch_action(ToggleFocus);
+        search.update_in(cx, |search, window, cx| {
+            assert!(search.query_editor.focus_handle(cx).is_focused(window));
+        });
+    }
 
     #[test]
     fn test_split_glob_patterns() {

@@ -4,8 +4,8 @@ use settings::{RegisterSetting, Settings};
 use std::{fmt::Write, num::NonZeroU32, time::Duration};
 use text::{Point, Selection};
 use ui::{
-    Button, ButtonCommon, Clickable, Context, FluentBuilder, IntoElement, LabelSize, ParentElement,
-    Render, Tooltip, Window, div,
+    Button, ButtonCommon, Clickable, Context, FluentBuilder, IntoElement, LabelCommon, LabelSize,
+    ParentElement, Render, Tooltip, Window, div,
 };
 use util::paths::FILE_ROW_COLUMN_DELIMITER;
 use workspace::{HideStatusItem, StatusBarSettings, StatusItemView, Workspace, item::ItemHandle};
@@ -208,57 +208,88 @@ impl CursorPosition {
 }
 
 impl Render for CursorPosition {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !StatusBarSettings::get_global(cx).cursor_position_button {
             return div().hidden();
         }
 
         div().when_some(self.position, |el, position| {
-            let mut text = format!(
-                "{}{FILE_ROW_COLUMN_DELIMITER}{}",
-                position.line, position.character,
-            );
+            let wide = window.viewport_size().width >= gpui::px(960.);
+            let mut text = if wide {
+                format!("Ln {}, Col {}", position.line, position.character)
+            } else {
+                format!(
+                    "{}{FILE_ROW_COLUMN_DELIMITER}{}",
+                    position.line, position.character
+                )
+            };
             self.write_position(&mut text, cx);
 
             let context = self.context.clone();
 
-            el.child(
-                Button::new("go-to-line-column", text)
-                    .label_size(LabelSize::Small)
-                    .tab_index(0isize)
-                    .aria_label(format!(
-                        "Line {}, column {}",
-                        position.line, position.character
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(workspace) = this.workspace.upgrade() {
-                            workspace.update(cx, |workspace, cx| {
-                                if let Some(editor) = workspace
-                                    .active_item(cx)
-                                    .and_then(|item| item.act_as::<Editor>(cx))
-                                    && let Some(buffer) = editor.read(cx).active_buffer(cx)
-                                {
-                                    workspace.toggle_modal(window, cx, |window, cx| {
-                                        crate::GoToLine::new(editor, buffer, window, cx)
-                                    })
-                                }
-                            });
-                        }
-                    }))
-                    .tooltip(move |_window, cx| match context.as_ref() {
-                        Some(context) => Tooltip::for_action_in(
-                            "Go to Line/Column",
-                            &editor::actions::ToggleGoToLine,
-                            context,
-                            cx,
-                        ),
-                        None => Tooltip::for_action(
-                            "Go to Line/Column",
-                            &editor::actions::ToggleGoToLine,
-                            cx,
-                        ),
-                    }),
-            )
+            let indentation = self
+                .workspace
+                .upgrade()
+                .filter(|_| wide)
+                .and_then(|workspace| workspace.read(cx).active_item(cx))
+                .and_then(|item| item.act_as::<Editor>(cx))
+                .and_then(|editor| {
+                    let buffer = editor.read(cx).buffer().read(cx);
+                    if !buffer.is_singleton() {
+                        return None;
+                    }
+                    let settings = buffer.language_settings(cx);
+                    let kind = if settings.hard_tabs {
+                        "Tab Size"
+                    } else {
+                        "Spaces"
+                    };
+                    Some(
+                        ui::Label::new(format!("{kind} {}", settings.tab_size))
+                            .size(LabelSize::Small),
+                    )
+                });
+            el.flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Button::new("go-to-line-column", text)
+                        .label_size(LabelSize::Small)
+                        .tab_index(0isize)
+                        .aria_label(format!(
+                            "Line {}, column {}",
+                            position.line, position.character
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(workspace) = this.workspace.upgrade() {
+                                workspace.update(cx, |workspace, cx| {
+                                    if let Some(editor) = workspace
+                                        .active_item(cx)
+                                        .and_then(|item| item.act_as::<Editor>(cx))
+                                        && let Some(buffer) = editor.read(cx).active_buffer(cx)
+                                    {
+                                        workspace.toggle_modal(window, cx, |window, cx| {
+                                            crate::GoToLine::new(editor, buffer, window, cx)
+                                        })
+                                    }
+                                });
+                            }
+                        }))
+                        .tooltip(move |_window, cx| match context.as_ref() {
+                            Some(context) => Tooltip::for_action_in(
+                                "Go to Line/Column",
+                                &editor::actions::ToggleGoToLine,
+                                context,
+                                cx,
+                            ),
+                            None => Tooltip::for_action(
+                                "Go to Line/Column",
+                                &editor::actions::ToggleGoToLine,
+                                cx,
+                            ),
+                        }),
+                )
+                .children(indentation)
         })
     }
 }

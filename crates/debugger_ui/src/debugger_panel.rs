@@ -2,6 +2,7 @@ use crate::persistence::DebuggerPaneItem;
 use crate::session::DebugSession;
 use crate::session::running::RunningState;
 use crate::session::running::breakpoint_list::BreakpointList;
+use crate::session::running::console::Console;
 
 use crate::{
     ClearAllBreakpoints, Continue, ContinueThread, CopyDebugAdapterArguments, Detach,
@@ -57,6 +58,138 @@ impl FeatureFlag for DebuggerHistoryFeatureFlag {
 register_feature_flag!(DebuggerHistoryFeatureFlag);
 
 const DEBUG_PANEL_KEY: &str = "DebugPanel";
+
+gpui::actions!(
+    debug_panel,
+    [
+        /// Toggles the bottom dock's debugger console.
+        ToggleDebugConsole,
+    ]
+);
+
+pub struct DebugConsolePanel {
+    focus_handle: FocusHandle,
+    session: Option<EntityId>,
+    console: Option<Entity<Console>>,
+    zoomed: bool,
+}
+
+impl DebugConsolePanel {
+    pub fn install(
+        debug_panel: &Entity<DebugPanel>,
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let panel = cx.new(|cx| {
+            let mut panel = Self {
+                focus_handle: cx.focus_handle(),
+                session: None,
+                console: None,
+                zoomed: false,
+            };
+            panel.update_session(debug_panel, window, cx);
+            cx.observe_in(debug_panel, window, |this, panel, window, cx| {
+                this.update_session(&panel, window, cx);
+            })
+            .detach();
+            panel
+        });
+        workspace.add_panel(panel, window, cx);
+        workspace.register_action(|workspace, _: &ToggleDebugConsole, window, cx| {
+            workspace.toggle_panel_focus::<Self>(window, cx);
+        });
+    }
+
+    fn update_session(
+        &mut self,
+        debug_panel: &Entity<DebugPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = debug_panel.read(cx).active_session();
+        let session_id = session.as_ref().map(Entity::entity_id);
+        if self.session == session_id {
+            return;
+        }
+        let had_focus = self.focus_handle.contains_focused(window, cx);
+        self.session = session_id;
+        self.console = session.map(|session| {
+            let running = session.read(cx).running_state().clone();
+            running.update(cx, |running, cx| running.build_console(window, cx))
+        });
+        if had_focus {
+            self.activation_focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+}
+
+impl EventEmitter<PanelEvent> for DebugConsolePanel {}
+
+impl Focusable for DebugConsolePanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Panel for DebugConsolePanel {
+    fn persistent_name() -> &'static str {
+        "DebugConsolePanel"
+    }
+    fn panel_key() -> &'static str {
+        "DebugConsolePanel"
+    }
+    fn position(&self, _: &Window, _: &App) -> DockPosition {
+        DockPosition::Bottom
+    }
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        position == DockPosition::Bottom
+    }
+    fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
+    fn default_size(&self, _: &Window, _: &App) -> Pixels {
+        px(240.)
+    }
+    fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
+        Some(IconName::Debug)
+    }
+    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+        Some("Debug Console")
+    }
+    fn toggle_action(&self) -> Box<dyn Action> {
+        Box::new(ToggleDebugConsole)
+    }
+    fn activation_priority(&self) -> u32 {
+        32
+    }
+    fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.console.as_ref().map_or_else(
+            || self.focus_handle.clone(),
+            |console| console.focus_handle(cx),
+        )
+    }
+    fn is_zoomed(&self, _: &Window, _: &App) -> bool {
+        self.zoomed
+    }
+    fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoomed = zoomed;
+        cx.notify();
+    }
+}
+
+impl Render for DebugConsolePanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .when_some(self.console.clone(), |this, console| this.child(console))
+            .when(self.console.is_none(), |this| {
+                this.justify_center()
+                    .items_center()
+                    .child(Label::new("No active debug session").color(Color::Muted))
+            })
+    }
+}
 
 pub struct DebugPanel {
     active_session: Option<Entity<DebugSession>>,

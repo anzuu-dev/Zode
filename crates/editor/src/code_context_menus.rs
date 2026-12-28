@@ -1127,7 +1127,7 @@ impl CompletionsMenu {
                                 } else {
                                     Some(
                                         Label::new(text.trim().to_string())
-                                            .ml_4()
+                                            .ml_2()
                                             .size(LabelSize::Small)
                                             .color(Color::Muted),
                                     )
@@ -1245,6 +1245,7 @@ impl CompletionsMenu {
         });
 
         Popover::new()
+            .rounded_md()
             .child(
                 div().child(list).custom_scrollbars(
                     Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
@@ -1320,6 +1321,7 @@ impl CompletionsMenu {
 
         Some(
             Popover::new()
+                .rounded_md()
                 .child(
                     multiline_docs
                         .id("multiline_docs")

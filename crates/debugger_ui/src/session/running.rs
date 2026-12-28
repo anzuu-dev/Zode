@@ -94,6 +94,18 @@ pub struct RunningState {
 }
 
 impl RunningState {
+    pub(crate) fn build_console(&self, window: &mut Window, cx: &mut App) -> Entity<Console> {
+        cx.new(|cx| {
+            Console::new(
+                self.session.clone(),
+                self.stack_frame_list.clone(),
+                self.variable_list.clone(),
+                window,
+                cx,
+            )
+        })
+    }
+
     pub(crate) fn thread_id(&self) -> Option<ThreadId> {
         self.thread_id
     }

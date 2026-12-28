@@ -227,6 +227,7 @@ pub struct TitleBar {
     banner: Option<Entity<OnboardingBanner>>,
     update_version: Entity<UpdateVersion>,
     screen_share_popover_handle: PopoverMenuHandle<ContextMenu>,
+    in_call: bool,
     _diagnostics_subscription: Option<gpui::Subscription>,
 }
 
@@ -325,9 +326,19 @@ impl Render for TitleBar {
             }
         }
 
+        let width = window.viewport_size().width;
+        let center_search = width >= px(1200.)
+            && !self.in_call
+            && (!title_bar_settings.show_onboarding_banner || self.banner.is_none());
+        let search_label = project_name
+            .as_ref()
+            .filter(|_| title_bar_settings.show_project_items)
+            .map(|name| format!("Find a file in {}", util::truncate_and_trailoff(name, 30)))
+            .unwrap_or_else(|| "Find a file".to_string());
         children.push(
             h_flex()
                 .h_full()
+                .when(center_search, |left| left.flex_1())
                 .gap_0p5()
                 .map(|title_bar| {
                     let mut render_project_items = title_bar_settings.show_branch_name
@@ -370,7 +381,83 @@ impl Render for TitleBar {
                 .into_any_element(),
         );
 
-        children.push(self.render_collaborator_list(window, cx).into_any_element());
+        if self.in_call {
+            children.push(self.render_collaborator_list(window, cx).into_any_element());
+        } else if let Some(workspace) = self.workspace.upgrade() {
+            let workspace = workspace.read(cx);
+            let pane = workspace.active_pane().read(cx);
+            let show_navigation = workspace.can_show_titlebar_navigation(window, cx)
+                && !workspace::TabBarSettings::get_global(cx).show_nav_history_buttons;
+            let navigation = |label: &'static str, icon, action: Box<dyn Action>, enabled: bool| {
+                let focus = pane.focus_handle(cx);
+                let tooltip_action = action.boxed_clone();
+                IconButton::new(label, icon)
+                    .icon_size(IconSize::Small)
+                    .disabled(!enabled)
+                    .tab_index(0isize)
+                    .aria_label(label)
+                    .tooltip(move |_, cx| Tooltip::for_action(label, &*tooltip_action, cx))
+                    .on_click(move |_, window, cx| focus.dispatch_action(&*action, window, cx))
+            };
+            children.push(
+                h_flex()
+                    .when(!center_search, |center| center.flex_1())
+                    .min_w_0()
+                    .justify_center()
+                    .overflow_hidden()
+                    .when(width >= px(720.), |center| {
+                        center.child(
+                            h_flex()
+                                .gap_1()
+                                .when(center_search && show_navigation, |row| row.pr(rems(3.25)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .when(show_navigation, |row| {
+                                    row.child(navigation(
+                                        "Go Back",
+                                        IconName::ArrowLeft,
+                                        Box::new(workspace::GoBack),
+                                        pane.can_navigate_backward(),
+                                    ))
+                                    .child(navigation(
+                                        "Go Forward",
+                                        IconName::ArrowRight,
+                                        Box::new(workspace::GoForward),
+                                        pane.can_navigate_forward(),
+                                    ))
+                                })
+                                .child(
+                                    Button::new("studio-file-finder", search_label)
+                                        .truncate(true)
+                                        .aria_label("Find a File")
+                                        .style(ButtonStyle::Outlined)
+                                        .width((width * 0.29).min(px(460.)))
+                                        .label_size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .start_icon(
+                                            Icon::new(IconName::MagnifyingGlass)
+                                                .size(IconSize::Small)
+                                                .color(Color::Muted),
+                                        )
+                                        .tab_index(0isize)
+                                        .tooltip(|_, cx| {
+                                            Tooltip::for_action(
+                                                "Find a File",
+                                                &workspace::ToggleFileFinder::default(),
+                                                cx,
+                                            )
+                                        })
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(workspace::ToggleFileFinder::default()),
+                                                cx,
+                                            )
+                                        }),
+                                ),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
 
         if title_bar_settings.show_onboarding_banner {
             if let Some(banner) = &self.banner {
@@ -396,9 +483,52 @@ impl Render for TitleBar {
 
         children.push(
             h_flex()
+                .when(center_search, |right| right.flex_1().justify_end())
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(window.viewport_size().width >= px(720.), |controls| {
+                    let workspace = self.workspace.upgrade();
+                    let toggle = |label: &'static str, icon, position, action: Box<dyn Action>| {
+                        let open = workspace.as_ref().is_some_and(|workspace| {
+                            workspace
+                                .read(cx)
+                                .dock_at_position(position)
+                                .read(cx)
+                                .is_open()
+                        });
+                        let tooltip_action = action.boxed_clone();
+                        IconButton::new(label, icon)
+                            .icon_size(IconSize::Medium)
+                            .toggle_state(open)
+                            .selected_icon_color(Color::Accent)
+                            .aria_label(label)
+                            .tab_index(0isize)
+                            .tooltip(move |_, cx| Tooltip::for_action(label, &*tooltip_action, cx))
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(action.boxed_clone(), cx)
+                            })
+                    };
+                    controls
+                        .child(toggle(
+                            "Toggle Left Dock",
+                            IconName::ThreadsSidebarLeftOpen,
+                            workspace::dock::DockPosition::Left,
+                            Box::new(workspace::ToggleLeftDock),
+                        ))
+                        .child(toggle(
+                            "Toggle Bottom Dock",
+                            IconName::Terminal,
+                            workspace::dock::DockPosition::Bottom,
+                            Box::new(workspace::ToggleBottomDock),
+                        ))
+                        .child(toggle(
+                            "Toggle Right Dock",
+                            IconName::ThreadsSidebarRightOpen,
+                            workspace::dock::DockPosition::Right,
+                            Box::new(workspace::ToggleRightDock),
+                        ))
+                })
                 .child(self.render_call_controls(window, cx))
                 .children(self.render_connection_status(status, cx))
                 .child(self.update_version.clone())
@@ -501,7 +631,9 @@ impl TitleBar {
             }),
         );
 
-        subscriptions.push(cx.observe(&active_call, |this, _, cx| this.active_call_changed(cx)));
+        subscriptions.push(cx.observe_in(&active_call, window, |this, _, window, cx| {
+            this.active_call_changed(window, cx)
+        }));
         subscriptions.push(
             cx.subscribe(&git_store, move |_, _, event, cx| match event {
                 GitStoreEvent::ActiveRepositoryChanged(_)
@@ -552,6 +684,7 @@ impl TitleBar {
             banner,
             update_version,
             screen_share_popover_handle: PopoverMenuHandle::default(),
+            in_call: active_call.read(cx).room().is_some(),
             _diagnostics_subscription: None,
         };
 
@@ -1130,7 +1263,13 @@ impl TitleBar {
         )
     }
 
-    fn active_call_changed(&mut self, cx: &mut Context<Self>) {
+    fn active_call_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_call = ActiveCall::global(cx).read(cx).room().is_some();
+        if self.in_call != in_call {
+            self.in_call = in_call;
+            // The tab bars are cached views and may need to show the navigation buttons.
+            window.refresh();
+        }
         self.observe_diagnostics(cx);
         cx.notify();
     }

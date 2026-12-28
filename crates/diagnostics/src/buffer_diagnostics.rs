@@ -547,13 +547,19 @@ impl BufferDiagnosticsEditor {
                     .zip(blocks)
                     .map(|(anchor, block)| {
                         let editor = buffer_diagnostics_editor.editor.downgrade();
+                        let buffer = buffer.clone();
+                        let source_anchor = anchor.start.text_anchor_in(&buffer_snapshot);
 
                         BlockProperties {
                             placement: BlockPlacement::Near(anchor.start),
                             height: Some(1),
                             style: BlockStyle::Flex,
                             render: Arc::new(move |block_context| {
-                                block.render_block(editor.clone(), block_context)
+                                block.render_block(
+                                    editor.clone(),
+                                    Some((&buffer, source_anchor)),
+                                    block_context,
+                                )
                             }),
                             priority: 1,
                         }

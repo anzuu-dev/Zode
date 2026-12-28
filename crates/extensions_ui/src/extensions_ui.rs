@@ -861,12 +861,14 @@ impl ExtensionsPage {
         .detach_and_log_err(cx);
     }
 
-    fn render_search(&self, cx: &mut Context<Self>) -> Div {
+    fn render_search(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut key_context = KeyContext::new_with_defaults(cx.platform_info().os);
         key_context.add("BufferSearchBar");
 
         let editor_border = if self.query_contains_error {
             Color::Error.color(cx)
+        } else if self.query_editor.focus_handle(cx).is_focused(window) {
+            cx.theme().colors().border_focused
         } else {
             cx.theme().colors().border
         };
@@ -874,18 +876,21 @@ impl ExtensionsPage {
         h_flex()
             .key_context(key_context)
             .h_8()
-            .min_w(rems_from_px(384_f32))
             .flex_1()
+            .flex_basis(rems_from_px(280_f32))
+            .min_w_0()
             .pl_1p5()
             .pr_2()
             .gap_2()
             .border_1()
             .border_color(editor_border)
             .rounded_md()
+            .bg(cx.theme().colors().editor_background)
             .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted))
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .child(self.render_text_input(&self.query_editor, cx)),
             )
             .when(self.fetch_state == ExtensionFetchState::Fetching, |this| {
@@ -1466,16 +1471,18 @@ impl Render for ExtensionsPage {
             .bg(cx.theme().colors().editor_background)
             .child(
                 v_flex()
-                    .gap_4()
-                    .pt_4()
+                    .flex_shrink_0()
+                    .gap_3()
+                    .pt_3()
                     .px_4()
-                    .bg(cx.theme().colors().editor_background)
+                    .bg(cx.theme().colors().toolbar_background)
                     .child(
                         h_flex()
                             .w_full()
                             .gap_1p5()
+                            .flex_wrap()
                             .justify_between()
-                            .child(Headline::new("Extensions").size(HeadlineSize::Large))
+                            .child(Headline::new("Extensions").size(HeadlineSize::Medium))
                             .child(
                                 Button::new("install-dev-extension", "Install Dev Extension")
                                     .style(ButtonStyle::Outlined)
@@ -1490,7 +1497,7 @@ impl Render for ExtensionsPage {
                             .w_full()
                             .flex_wrap()
                             .gap_2()
-                            .child(self.render_search(cx))
+                            .child(self.render_search(window, cx))
                             .child(
                                 div().child(
                                     ToggleButtonGroup::single_row(
@@ -1523,7 +1530,7 @@ impl Render for ExtensionsPage {
                                         ],
                                     )
                                     .style(ToggleButtonGroupStyle::Outlined)
-                                    .size(ToggleButtonGroupSize::Custom(rems_from_px(30_f32))) // Perfectly matches the input
+                                    .size(ToggleButtonGroupSize::Custom(rems(2.)))
                                     .label_size(LabelSize::Default)
                                     .auto_width()
                                     .selected_index(match self.filter {
@@ -1539,9 +1546,11 @@ impl Render for ExtensionsPage {
             .child(
                 h_flex()
                     .id("filter-row")
+                    .flex_shrink_0()
                     .gap_2()
                     .py_2p5()
                     .px_4()
+                    .bg(cx.theme().colors().toolbar_background)
                     .border_b_1()
                     .border_color(cx.theme().colors().border_variant)
                     .overflow_x_scroll()
@@ -1588,7 +1597,7 @@ impl Render for ExtensionsPage {
                     ),
             )
             .child(self.render_feature_upsells(cx))
-            .child(v_flex().px_4().size_full().overflow_y_hidden().map(|this| {
+            .child(v_flex().px_4().w_full().flex_1().min_h_0().overflow_y_hidden().map(|this| {
                 let count = self.displayed_extensions.len();
 
                 if count == 0 {

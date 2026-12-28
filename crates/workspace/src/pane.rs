@@ -438,7 +438,7 @@ pub struct Pane {
     /// We want to suppress certain system scrolls when the user has intentionally scrolled
     suppress_scroll: bool,
     /// Is None if navigation buttons are permanently turned off (and should not react to setting changes).
-    /// Otherwise, when `display_nav_history_buttons` is Some, it determines whether nav buttons should be displayed.
+    /// Some(false) prefers the title bar and falls back here when it is unavailable.
     display_nav_history_buttons: Option<bool>,
     double_click_dispatch_action: Box<dyn Action>,
     save_modals_spawned: HashSet<EntityId>,
@@ -3590,15 +3590,17 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Pane>,
     ) -> TabBar {
+        let show_navigation = self.display_nav_history_buttons.is_some_and(|show| {
+            show || self.workspace.upgrade().is_some_and(|workspace| {
+                !workspace.read(cx).can_show_titlebar_navigation(window, cx)
+            })
+        });
         tab_bar
-            .when(
-                self.display_nav_history_buttons.unwrap_or_default(),
-                |tab_bar| {
-                    tab_bar
-                        .start_child(navigate_backward)
-                        .start_child(navigate_forward)
-                },
-            )
+            .when(show_navigation, |tab_bar| {
+                tab_bar
+                    .start_child(navigate_backward)
+                    .start_child(navigate_forward)
+            })
             .map(|tab_bar| {
                 if self.show_tab_bar_buttons {
                     let render_tab_buttons = self.render_tab_bar_buttons.clone();

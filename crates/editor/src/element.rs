@@ -7192,6 +7192,7 @@ pub fn render_breadcrumb_text(
         );
     }
 
+    let show_icons = !multibuffer_header && active_item.downcast::<Editor>().is_some();
     let highlighted_segments = segments.into_iter().enumerate().map(|(index, segment)| {
         let mut text_style = window.text_style();
         if let Some(font) = &breadcrumb_font {
@@ -7210,13 +7211,66 @@ pub fn render_breadcrumb_text(
             return styled_element;
         }
 
-        StyledText::new(segment.text.replace('\n', " "))
-            .with_default_highlights(&text_style, segment.highlights)
+        if show_icons
+            && index == 0
+            && prefix.is_none()
+            && segment.highlights.is_empty()
+            && active_item.project_path(cx).is_some()
+            && let Some((parent, filename)) = segment.text.rsplit_once(['/', '\\'])
+        {
+            let filename = StyledText::new(filename.replace('\n', " "))
+                .with_default_highlights(&text_style, Vec::new());
+            let folder = StyledText::new(parent.replace('\n', " "))
+                .with_default_highlights(&text_style, Vec::new());
+            return h_flex()
+                .gap_1()
+                .child(
+                    Icon::new(IconName::FolderOpen)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+                .child(folder)
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(IconSize::XSmall)
+                        .color(Color::Placeholder),
+                )
+                .children(
+                    active_item
+                        .tab_icon(window, cx)
+                        .map(|icon| icon.size(IconSize::Small)),
+                )
+                .child(filename)
+                .into_any();
+        }
+        let text = StyledText::new(segment.text.replace('\n', " "))
+            .with_default_highlights(&text_style, segment.highlights);
+        if !show_icons {
+            return text.into_any();
+        }
+        let icon = if index == 0 {
+            if prefix.is_some() {
+                None
+            } else {
+                active_item.tab_icon(window, cx)
+            }
+        } else if segment.text.as_ref() != "⋯" {
+            Some(Icon::new(IconName::Code).color(Color::Muted))
+        } else {
+            None
+        };
+        h_flex()
+            .gap_1()
+            .children(icon.map(|icon| icon.size(IconSize::Small)))
+            .child(text)
             .into_any()
     });
 
     let breadcrumbs = Itertools::intersperse_with(highlighted_segments, || {
-        Label::new("›").color(Color::Placeholder).into_any_element()
+        Icon::new(IconName::ChevronRight)
+            .size(IconSize::XSmall)
+            .color(Color::Placeholder)
+            .into_any_element()
     });
 
     let breadcrumbs_stack = h_flex()

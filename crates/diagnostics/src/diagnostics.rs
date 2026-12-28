@@ -55,6 +55,8 @@ actions!(
     [
         /// Opens the project diagnostics view.
         Deploy,
+        /// Toggles the Problems panel in the bottom dock.
+        ToggleProblemsPanel,
         /// Toggles the display of warning-level diagnostics.
         ToggleWarnings,
         /// Toggles automatic refresh of diagnostics.
@@ -92,6 +94,142 @@ impl EventEmitter<EditorEvent> for ProjectDiagnosticsEditor {}
 
 const DIAGNOSTICS_UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 const DIAGNOSTICS_SUMMARY_UPDATE_DEBOUNCE: Duration = Duration::from_millis(30);
+
+pub struct ProblemsPanel {
+    view: Option<Entity<ProjectDiagnosticsEditor>>,
+    focus_handle: FocusHandle,
+    workspace: WeakEntity<Workspace>,
+    project: Entity<Project>,
+    zoomed: bool,
+}
+
+impl ProblemsPanel {
+    pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        let project = workspace.project().clone();
+        let weak_workspace = cx.entity().downgrade();
+        let panel = cx.new(|cx| {
+            cx.subscribe(&project, |_, _, event, cx| {
+                if matches!(event, project::Event::DiagnosticsUpdated { .. }) {
+                    cx.notify();
+                }
+            })
+            .detach();
+            Self {
+                view: None,
+                focus_handle: cx.focus_handle(),
+                workspace: weak_workspace,
+                project,
+                zoomed: false,
+            }
+        });
+        workspace.add_panel(panel, window, cx);
+        workspace.register_action(|workspace, _: &ToggleProblemsPanel, window, cx| {
+            workspace.toggle_panel_focus::<Self>(window, cx);
+        });
+    }
+}
+
+impl EventEmitter<workspace::dock::PanelEvent> for ProblemsPanel {}
+
+impl Focusable for ProblemsPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl workspace::Panel for ProblemsPanel {
+    fn persistent_name() -> &'static str {
+        "ProblemsPanel"
+    }
+    fn panel_key() -> &'static str {
+        "ProblemsPanel"
+    }
+    fn position(&self, _: &Window, _: &App) -> workspace::dock::DockPosition {
+        workspace::dock::DockPosition::Bottom
+    }
+    fn position_is_valid(&self, position: workspace::dock::DockPosition) -> bool {
+        position == workspace::dock::DockPosition::Bottom
+    }
+    fn set_position(
+        &mut self,
+        _: workspace::dock::DockPosition,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+    fn default_size(&self, _: &Window, _: &App) -> Pixels {
+        px(240.)
+    }
+    fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
+        Some(IconName::Warning)
+    }
+    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+        Some("Problems")
+    }
+    fn toggle_action(&self) -> Box<dyn gpui::Action> {
+        Box::new(ToggleProblemsPanel)
+    }
+    fn activation_priority(&self) -> u32 {
+        30
+    }
+    fn icon_label(&self, _: &Window, cx: &App) -> Option<String> {
+        let summary = self.project.read(cx).diagnostic_summary(false, cx);
+        Some((summary.error_count + summary.warning_count).to_string())
+    }
+    fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.view
+            .as_ref()
+            .map_or_else(|| self.focus_handle.clone(), |view| view.focus_handle(cx))
+    }
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !active || self.view.is_some() {
+            return;
+        }
+        let include_warnings = cx.try_global::<IncludeWarnings>().map_or_else(
+            || ProjectSettings::get_global(cx).diagnostics.include_warnings,
+            |setting| setting.0,
+        );
+        let project = self.project.clone();
+        let workspace = self.workspace.clone();
+        let view = cx.new(|cx| {
+            ProjectDiagnosticsEditor::new(include_warnings, project, workspace, window, cx)
+        });
+        view.update(cx, |view, cx| {
+            view.editor
+                .update(cx, |editor, _| editor.set_read_only(true))
+        });
+        cx.defer_in(window, {
+            let view = view.clone();
+            move |this, window, cx| {
+                this.workspace
+                    .update(cx, |workspace, cx| {
+                        view.update(cx, |view, cx| {
+                            view.added_to_workspace(workspace, window, cx)
+                        });
+                    })
+                    .log_err();
+            }
+        });
+        self.view = Some(view);
+        cx.notify();
+    }
+    fn is_zoomed(&self, _: &Window, _: &App) -> bool {
+        self.zoomed
+    }
+    fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoomed = zoomed;
+        cx.notify();
+    }
+}
+
+impl Render for ProblemsPanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .children(self.view.clone())
+    }
+}
 
 impl Render for ProjectDiagnosticsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -674,11 +812,19 @@ impl ProjectDiagnosticsEditor {
                     |(anchor, block)| {
                         let block = block?;
                         let editor = this.editor.downgrade();
+                        let buffer = buffer.clone();
+                        let source_anchor = anchor.start.text_anchor_in(&buffer_snapshot);
                         Some(BlockProperties {
                             placement: BlockPlacement::Near(anchor.start),
                             height: Some(1),
                             style: BlockStyle::Flex,
-                            render: Arc::new(move |bcx| block.render_block(editor.clone(), bcx)),
+                            render: Arc::new(move |bcx| {
+                                block.render_block(
+                                    editor.clone(),
+                                    Some((&buffer, source_anchor)),
+                                    bcx,
+                                )
+                            }),
                             priority: 1,
                         })
                     },

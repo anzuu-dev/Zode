@@ -1,0 +1,36 @@
+{
+  "theme": "Studio Graphite",
+  "ui_font_size": 15,
+  "buffer_font_size": 15,
+  "diagnostics_max_severity": "off",
+  "diagnostics": {
+    "include_warnings": false,
+    "inline": { "enabled": false }
+  },
+  "scrollbar": { "diagnostics": "none" },
+  "project_panel": {
+    "dock": "left",
+    "default_width": 252,
+    "entry_spacing": "standard",
+    "folder_indicator": "chevron",
+    "indent_size": 14,
+    "git_status_indicator": true,
+    "starts_open": true
+  },
+  "git_panel": { "dock": "left", "default_width": 280, "show_count_badge": true },
+  "outline_panel": { "dock": "left" },
+  "collaboration_panel": { "dock": "left" },
+  "debugger": { "dock": "left" },
+  "agent": {
+    "expand_terminal_card": false,
+    "dock": "right",
+    "flexible": false,
+    "default_width": 400,
+    "threads_sidebar": { "position": "right", "auto_open": false }
+  },
+  "title_bar": { "show_onboarding_banner": false, "show_branch_name": false },
+  "tab_bar": { "show_nav_history_buttons": false },
+  "tabs": { "file_icons": true, "show_close_button": "always" },
+  "toolbar": { "quick_actions": false, "selections_menu": false },
+  "status_bar": { "line_endings_button": true, "active_encoding_button": "enabled" }
+}

@@ -56,6 +56,7 @@ pub struct NotificationEntry {
 pub struct NotificationSummary {
     max_id: u64,
     count: usize,
+    unread: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,6 +104,10 @@ impl NotificationStore {
 
     pub fn notification_count(&self) -> usize {
         self.notifications.summary().count
+    }
+
+    pub fn unread_count(&self) -> usize {
+        self.notifications.summary().unread
     }
 
     // Get the nth newest notification.
@@ -338,6 +343,7 @@ impl sum_tree::Item for NotificationEntry {
     fn summary(&self, _cx: ()) -> Self::Summary {
         NotificationSummary {
             max_id: self.id,
+            unread: usize::from(!self.is_read),
             count: 1,
         }
     }
@@ -351,6 +357,7 @@ impl sum_tree::ContextLessSummary for NotificationSummary {
     fn add_summary(&mut self, summary: &Self) {
         self.max_id = self.max_id.max(summary.max_id);
         self.count += summary.count;
+        self.unread += summary.unread;
     }
 }
 

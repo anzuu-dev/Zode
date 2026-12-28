@@ -6,7 +6,7 @@ use gpui::{
     Anchor, AnyView, App, Context, Decorations, Entity, FocusHandle, Focusable, IntoElement,
     ParentElement, Render, Role, SharedString, Styled, Subscription, WeakEntity, Window,
 };
-use settings::{SettingsContent, update_settings_file};
+use settings::{Settings, SettingsContent, update_settings_file};
 use std::sync::Arc;
 use theme::CLIENT_SIDE_DECORATION_ROUNDING;
 use ui::{ContextMenu, Divider, IconPosition, Indicator, Tooltip, prelude::*, right_click_menu};
@@ -97,11 +97,14 @@ impl SidebarStatus {
 }
 
 pub struct StatusBar {
+    activity_items: Vec<Box<dyn StatusItemViewHandle>>,
     left_items: Vec<Box<dyn StatusItemViewHandle>>,
     right_items: Vec<Box<dyn StatusItemViewHandle>>,
     active_pane: Entity<Pane>,
+    project: Entity<project::Project>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     focus_handle: FocusHandle,
+    activity_focus_handle: FocusHandle,
     _observe_active_pane: Subscription,
 }
 
@@ -135,11 +138,13 @@ impl Render for StatusBar {
                     }
                     match event.keystroke.key.as_str() {
                         "right" => {
-                            status_bar.move_item_focus(true, window, cx);
+                            move_toolbar_item_focus(&status_bar.focus_handle, true, window, cx);
+                            cx.notify();
                             cx.stop_propagation();
                         }
                         "left" => {
-                            status_bar.move_item_focus(false, window, cx);
+                            move_toolbar_item_focus(&status_bar.focus_handle, false, window, cx);
+                            cx.notify();
                             cx.stop_propagation();
                         }
                         _ => {}
@@ -149,7 +154,9 @@ impl Render for StatusBar {
             .w_full()
             .justify_between()
             .gap(DynamicSpacing::Base08.rems(cx))
-            .p(DynamicSpacing::Base04.rems(cx))
+            .px_1()
+            .py_px()
+            .min_h(rems(1.6))
             .bg(cx.theme().colors().status_bar_background)
             .map(|el| match window.window_decorations() {
                 Decorations::Server => el,
@@ -186,19 +193,152 @@ impl Render for StatusBar {
 }
 
 impl StatusBar {
+    pub(crate) fn activity_focus_handle(&self) -> FocusHandle {
+        self.activity_focus_handle.clone()
+    }
+
+    pub(crate) fn render_activity_bar(
+        &self,
+        dock: &Entity<crate::dock::Dock>,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let focus_handle = self.activity_focus_handle();
+        let action_button = |label: &'static str, icon, action: Box<dyn gpui::Action>| {
+            let tooltip_action = action.boxed_clone();
+            IconButton::new(label, icon)
+                .icon_size(IconSize::Custom(rems(1.5)))
+                .size(ButtonSize::Large)
+                .icon_color(Color::Muted)
+                .hover_color(Color::Default)
+                .tab_index(0isize)
+                .aria_label(label)
+                .tooltip(move |_, cx| Tooltip::for_action(label, &*tooltip_action, cx))
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        };
+
+        let mut buttons = crate::dock::PanelButtons::buttons(dock, window, cx);
+        buttons.extend(self.activity_items.iter().enumerate().map(|(index, item)| {
+            (
+                "Search",
+                render_hideable_item("activity-bar", index, item.as_ref(), cx).into_any_element(),
+            )
+        }));
+        buttons.push((
+            "Extensions",
+            action_button(
+                "Extensions",
+                IconName::Blocks,
+                Box::new(zed_actions::Extensions::default()),
+            )
+            .into_any_element(),
+        ));
+        buttons.sort_by_key(|(name, _)| match *name {
+            "ProjectPanel" => 0,
+            "Search" | "SearchSidebar" => 1,
+            "GitPanel" => 2,
+            "DebugPanel" => 3,
+            "Extensions" => 4,
+            "OutlinePanel" => 5,
+            "CollaborationPanel" => 6,
+            _ => 7,
+        });
+
+        v_flex()
+            .id("activity-bar")
+            .track_focus(&focus_handle)
+            .role(Role::Toolbar)
+            .aria_label("Activity bar")
+            .tab_group()
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let forward = match event.keystroke.key.as_str() {
+                    "down" => true,
+                    "up" => false,
+                    _ => return,
+                };
+                move_toolbar_item_focus(&focus_handle, forward, window, cx);
+                cx.stop_propagation();
+            })
+            .flex_none()
+            .w(rems(3.15))
+            .h_full()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .bg(cx.theme().colors().title_bar_background)
+            .border_r_1()
+            .border_color(cx.theme().colors().border)
+            .child(
+                v_flex()
+                    .id("activity-bar-tools")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_center()
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .children(buttons.into_iter().map(|(_, button)| button)),
+            )
+            .child(action_button(
+                "Account Settings",
+                IconName::Person,
+                Box::new(zed_actions::OpenAccountSettings),
+            ))
+            .child(action_button(
+                "Settings",
+                IconName::Settings,
+                Box::new(zed_actions::OpenSettings),
+            ))
+    }
+
     fn render_left_tools(
         &self,
         sidebar: &SidebarStatus,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let branch_button = project::project_settings::ProjectSettings::get_global(cx)
+            .git
+            .enabled
+            .status
+            .then(|| self.project.read(cx).active_repository(cx))
+            .flatten()
+            .and_then(|repository| {
+                let branch = repository.read(cx).branch.as_ref()?;
+                let mut label = util::truncate_and_trailoff(branch.name(), 22);
+                if let Some(status) = branch
+                    .upstream
+                    .as_ref()
+                    .and_then(|upstream| upstream.tracking.status())
+                    && (status.behind > 0 || status.ahead > 0)
+                {
+                    label.push_str(&format!("  ↓{} ↑{}", status.behind, status.ahead));
+                }
+                Some(
+                    Button::new("status-branch", label)
+                        .start_icon(Icon::new(IconName::GitBranch).size(IconSize::Small))
+                        .label_size(LabelSize::Small)
+                        .tab_index(0isize)
+                        .tooltip(|_, cx| {
+                            Tooltip::for_action("Switch Branch", &zed_actions::git::Branch, cx)
+                        })
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(zed_actions::git::Branch), cx)
+                        }),
+                )
+            });
         h_flex()
-            .gap_1()
+            .id("left-status-tools")
+            .gap_0p5()
             .min_w_0()
-            .overflow_x_hidden()
+            .overflow_x_scroll()
             .when(
                 sidebar.show_toggle && !sidebar.open && sidebar.side == SidebarSide::Left,
                 |this| this.child(self.render_sidebar_toggle(sidebar, cx)),
             )
+            .children(branch_button)
             .children(self.left_items.iter().enumerate().map(|(index, item)| {
                 render_hideable_item("status-bar-left", index, item.as_ref(), cx)
             }))
@@ -210,9 +350,10 @@ impl StatusBar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         h_flex()
-            .flex_shrink_0()
-            .gap_1()
-            .overflow_x_hidden()
+            .id("right-status-tools")
+            .min_w_0()
+            .gap_0p5()
+            .overflow_x_scroll()
             .children(
                 self.right_items
                     .iter()
@@ -325,16 +466,20 @@ pub fn add_hide_button_entry(menu: ContextMenu, hide: HideStatusItem) -> Context
 impl StatusBar {
     pub fn new(
         active_pane: &Entity<Pane>,
+        project: Entity<project::Project>,
         multi_workspace: Option<WeakEntity<MultiWorkspace>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
+            activity_items: Vec::new(),
             left_items: Default::default(),
             right_items: Default::default(),
             active_pane: active_pane.clone(),
+            project,
             multi_workspace,
             focus_handle: cx.focus_handle(),
+            activity_focus_handle: cx.focus_handle(),
             _observe_active_pane: cx.observe_in(active_pane, window, |this, _, window, cx| {
                 this.update_active_pane_item(window, cx)
             }),
@@ -352,6 +497,18 @@ impl StatusBar {
         cx.notify();
     }
 
+    pub fn add_activity_item<T: StatusItemView + 'static>(
+        &mut self,
+        item: Entity<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active_pane_item = self.active_pane.read(cx).active_item();
+        item.set_active_pane_item(active_pane_item.as_deref(), window, cx);
+        self.activity_items.push(Box::new(item));
+        cx.notify();
+    }
+
     pub fn add_left_item<T>(&mut self, item: Entity<T>, window: &mut Window, cx: &mut Context<Self>)
     where
         T: 'static + StatusItemView,
@@ -366,6 +523,7 @@ impl StatusBar {
     pub fn item_of_type<T: StatusItemView>(&self) -> Option<Entity<T>> {
         self.left_items
             .iter()
+            .chain(self.activity_items.iter())
             .chain(self.right_items.iter())
             .find_map(|item| item.to_any().downcast().ok())
     }
@@ -400,29 +558,33 @@ impl StatusBar {
 
     fn update_active_pane_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active_pane_item = self.active_pane.read(cx).active_item();
-        for item in self.left_items.iter().chain(&self.right_items) {
+        for item in self
+            .left_items
+            .iter()
+            .chain(&self.right_items)
+            .chain(&self.activity_items)
+        {
             item.set_active_pane_item(active_pane_item.as_deref(), window, cx);
         }
     }
+}
 
-    /// Moves focus between the interactive controls within the status bar in
-    /// response to arrow keys. Navigation is clamped to the status bar so
-    /// arrows move between items and stop at the ends (ARIA toolbar semantics);
-    /// Tab is still used to leave the toolbar.
-    fn move_item_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = window.focused(cx);
-        if forward {
-            window.focus_next(cx);
-        } else {
-            window.focus_prev(cx);
-        }
-        let landed_in_status_bar = window
-            .focused(cx)
-            .is_some_and(|handle| self.focus_handle.contains(&handle, window));
-        if !landed_in_status_bar && let Some(previous) = previous {
-            window.focus(&previous, cx);
-        }
-        cx.notify();
+fn move_toolbar_item_focus(
+    toolbar: &FocusHandle,
+    forward: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let previous = window.focused(cx);
+    if forward {
+        window.focus_next(cx);
+    } else {
+        window.focus_prev(cx);
+    }
+    if !toolbar.contains_focused(window, cx)
+        && let Some(previous) = previous
+    {
+        window.focus(&previous, cx);
     }
 }
 

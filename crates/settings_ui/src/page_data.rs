@@ -4200,7 +4200,7 @@ fn window_and_layout_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Status Bar"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Project Panel Button",
-                description: "Show the project panel button in the status bar.",
+                description: "Show the project panel button in the activity bar or status bar, depending on its dock.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("project_panel.button"),
@@ -4334,7 +4334,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Terminal Button",
-                description: "Show the terminal button in the status bar.",
+                description: "Show the terminal button in the activity bar or status bar, depending on its dock.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("terminal.button"),
@@ -4389,7 +4389,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Project Search Button",
-                description: "Show the project search button in the status bar.",
+                description: "Show the project search button in the activity bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("search.button"),
@@ -4409,7 +4409,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Debugger Button",
-                description: "Show the debugger button in the status bar.",
+                description: "Show the debugger button in the activity bar or status bar, depending on its dock.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("debugger.button"),
@@ -4881,7 +4881,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Navigation History Buttons",
-                description: "Show the navigation history buttons in the tab bar.",
+                description: "Show navigation history in each tab bar. When off, the active pane’s history controls move to the title bar when it can display them.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("tab_bar.show_nav_history_buttons"),
@@ -6355,7 +6355,7 @@ fn panels_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Outline Panel"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Outline Panel Button",
-                description: "Show the outline panel button in the status bar.",
+                description: "Show the outline panel button in the activity bar or status bar, depending on its dock.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("outline_panel.button"),
@@ -6611,7 +6611,7 @@ fn panels_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Git Panel Button",
-                description: "Show the Git panel button in the status bar.",
+                description: "Show the Git panel button in the activity bar or status bar, depending on its dock.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("git_panel.button"),
@@ -7028,7 +7028,7 @@ fn panels_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Collaboration Panel"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Collaboration Panel Button",
-                description: "Show the collaboration panel button in the status bar.",
+                description: "Show the collaboration panel button in the activity bar or status bar, depending on its dock.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("collaboration_panel.button"),
@@ -7099,7 +7099,7 @@ fn panels_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Agent Panel"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Agent Panel Button",
-                description: "Whether to show the agent panel button in the status bar.",
+                description: "Whether to show the agent panel button in the activity bar or status bar, depending on its dock.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.button"),

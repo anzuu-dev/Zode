@@ -620,14 +620,15 @@ impl RenderOnce for ExtensionCard {
 
         div().w_full().child(
             v_flex()
-                .mt_4()
+                .relative()
+                .mt_2()
                 .w_full()
                 .h(rems_from_px(110_f32))
                 .p_3()
                 .gap_2()
-                .bg(cx.theme().colors().elevated_surface_background.opacity(0.5))
+                .bg(cx.theme().colors().surface_background)
                 .border_1()
-                .border_color(cx.theme().colors().border_variant)
+                .border_color(cx.theme().colors().border)
                 .rounded_md()
                 .child(
                     h_flex()
@@ -642,17 +643,18 @@ impl RenderOnce for ExtensionCard {
                                 .gap_2()
                                 .child(Headline::new(name).size(HeadlineSize::Small))
                                 .child(
-                                    Headline::new(if is_dev {
+                                    Label::new(if is_dev {
                                         format!("v{version} (dev)")
                                     } else {
                                         format!("v{version}")
                                     })
-                                    .size(HeadlineSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Muted),
                                 )
                                 .children(installed_version.map(|installed_version| {
-                                    Headline::new(format!("(v{installed_version} installed)"))
-                                        .size(HeadlineSize::XSmall)
+                                    Label::new(format!("(v{installed_version} installed)"))
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
                                 }))
                                 .when(!provided_features.is_empty(), |parent| {
                                     parent.child(
@@ -674,10 +676,7 @@ impl RenderOnce for ExtensionCard {
                         .gap_2()
                         .justify_between()
                         .children(description.map(|description| {
-                            Label::new(description)
-                                .size(LabelSize::Small)
-                                .color(Color::Default)
-                                .truncate()
+                            Label::new(description).size(LabelSize::Small).truncate()
                         }))
                         .children(download_count.map(|download_count| {
                             Label::new(format!(
@@ -685,6 +684,7 @@ impl RenderOnce for ExtensionCard {
                                 format_number_with_commas(u128::from(download_count))
                             ))
                             .size(LabelSize::Small)
+                            .color(Color::Muted)
                         })),
                 )
                 .child(
@@ -767,7 +767,8 @@ impl RenderOnce for ExtensionCard {
                             .cursor_default()
                             .size_full()
                             .justify_center()
-                            .bg(cx.theme().colors().elevated_surface_background.alpha(0.8))
+                            .rounded_md()
+                            .bg(cx.theme().colors().surface_background.alpha(0.9))
                             .child(Label::new("Overridden by dev extension.")),
                     )
                 }),
