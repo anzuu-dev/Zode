@@ -66,7 +66,7 @@ Exec="$launcher" %F
 Icon=$app_dir/icon.png
 StartupWMClass=$app_id
 Categories=Development;IDE;
-Keywords=zode;code;editor;
+Keywords=code;editor;IDE;
 Terminal=false
 DESKTOP
 chmod 644 "$desktop_temporary"
