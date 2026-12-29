@@ -1,0 +1,35 @@
+Zode Logo License
+Split (D) · Teal
+Copyright (c) 2026 Fajar Adillah
+
+Scope
+
+This license covers the Zode Split symbol and application icon supplied
+in this package, including copies in other sizes and file formats.
+The source code of Zode and third-party materials retain their respective
+licenses.
+
+Permitted uses
+
+You may use the logo free of charge to identify the original Zode editor.
+You may redistribute the logo with an unmodified copy of Zode if you
+include this notice with the distribution.
+
+You may display the logo in reviews, articles, tutorials and screenshots
+about Zode. You may keep the assets in a development checkout to test
+Zode or prepare contributions.
+
+You may resize the supplied artwork proportionally or convert it to
+another file format while preserving the design and colors. Do not imply
+that Zode sponsors or endorses an independent project.
+
+Forks and other uses
+
+If you distribute a fork under a different name or identity, replace
+the Split symbol and application icon with your own branding. You may
+credit Zode in plain text.
+
+Other uses, including branding a separate product, distributing modified
+artwork or selling merchandise bearing the logo, require prior written
+permission from Fajar Adillah. This license does not limit uses already
+permitted by applicable law.

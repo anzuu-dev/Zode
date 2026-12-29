@@ -39,3 +39,5 @@ Extract the new ZIP into a fresh folder, run `bash install.sh`, and reopen Zode.
 For Linux build details, see the [Zed development guide](./docs/src/development/linux.md). For contributions to upstream Zed, see [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 The source is licensed primarily under [GPL-3.0-or-later](./LICENSE-GPL), with [Apache-2.0](./LICENSE-APACHE) components where marked.
+
+The Zode Split logo and application icons are covered by the [Zode Logo License](Zode%20Logo%20-%20Split%20Teal/LOGO-LICENSE.txt).
