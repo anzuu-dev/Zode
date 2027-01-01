@@ -5388,8 +5388,7 @@ impl Workspace {
     }
 
     /// Passing `None` for `pane` uses the default destination and honors
-    /// `reveal_if_open`. Passing a pane explicitly limits reuse and opening to
-    /// that pane.
+    /// pane locks and `reveal_if_open`. An explicit pane is used directly.
     pub fn open_path(
         &mut self,
         path: impl Into<ProjectPath>,
@@ -5411,7 +5410,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
-        let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
+        let choose_pane = pane.is_none();
+        let reveal_if_open = choose_pane && WorkspaceSettings::get_global(cx).reveal_if_open;
         let requested_pane = pane.unwrap_or_else(|| {
             self.last_active_center_pane.clone().unwrap_or_else(|| {
                 self.panes
@@ -5426,20 +5426,28 @@ impl Workspace {
         let task = self.load_path(project_path.clone(), window, cx);
         window.spawn(cx, async move |cx| {
             let (project_entry_id, build_item) = task.await?;
-            let pane = if reveal_if_open {
-                workspace
-                    .read_with(cx, |workspace, cx| {
-                        workspace.pane_containing_project_item(
+            let pane = if choose_pane {
+                workspace.update_in(cx, |workspace, window, cx| {
+                    let locked_pane = requested_pane
+                        .upgrade()
+                        .filter(|pane| pane.read(cx).is_locked());
+                    if (locked_pane.is_some() || reveal_if_open)
+                        && let Some(pane) = workspace.pane_containing_project_item(
                             &requested_pane,
                             project_entry_id,
                             &project_path,
                             cx,
                         )
-                    })
-                    .ok()
-                    .flatten()
-                    .map(|pane| pane.downgrade())
-                    .unwrap_or(requested_pane)
+                    {
+                        return pane.downgrade();
+                    }
+                    if let Some(pane) = locked_pane {
+                        return workspace
+                            .unlocked_pane_for_open(pane, focus_item, window, cx)
+                            .downgrade();
+                    }
+                    requested_pane
+                })?
             } else {
                 requested_pane
             };
@@ -5458,6 +5466,24 @@ impl Workspace {
                 )
             })
         })
+    }
+
+    fn unlocked_pane_for_open(
+        &mut self,
+        locked_pane: Entity<Pane>,
+        focus_item: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Pane> {
+        if let Some(pane) = self.panes.iter().find(|pane| !pane.read(cx).is_locked()) {
+            return pane.clone();
+        }
+        let previous_focus = window.focused(cx);
+        let pane = self.split_pane(locked_pane, SplitDirection::Right, window, cx);
+        if !focus_item && let Some(previous_focus) = previous_focus {
+            window.focus(&previous_focus, cx);
+        }
+        pane
     }
 
     fn pane_containing_project_item(
@@ -5840,8 +5866,7 @@ impl Workspace {
     }
 
     /// Passing `None` for `pane` uses the active pane as the default destination
-    /// and honors `reveal_if_open`. Passing a pane explicitly limits reuse and
-    /// opening to that pane.
+    /// and honors pane locks and `reveal_if_open`. An explicit pane is used directly.
     pub fn open_project_item<T>(
         &mut self,
         pane: Option<Entity<Pane>>,
@@ -5856,13 +5881,15 @@ impl Workspace {
     where
         T: ProjectItem,
     {
-        let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
+        let choose_pane = pane.is_none();
         let requested_pane = pane.unwrap_or_else(|| self.active_pane.clone());
+        let locked = choose_pane && requested_pane.read(cx).is_locked();
+        let reveal_if_open = choose_pane && WorkspaceSettings::get_global(cx).reveal_if_open;
         let existing_item = self
             .find_project_item(&requested_pane, &project_item, cx)
             .map(|item| (requested_pane.clone(), item))
             .or_else(|| {
-                if reveal_if_open {
+                if reveal_if_open || locked {
                     self.panes.iter().find_map(|pane| {
                         if pane == &requested_pane {
                             None
@@ -5878,7 +5905,13 @@ impl Workspace {
         let pane = existing_item
             .as_ref()
             .map(|(pane, _)| pane.clone())
-            .unwrap_or(requested_pane);
+            .unwrap_or_else(|| {
+                if locked {
+                    self.unlocked_pane_for_open(requested_pane, focus_item, window, cx)
+                } else {
+                    requested_pane
+                }
+            });
         let old_item_id = pane.read(cx).active_item().map(|item| item.item_id());
 
         if let Some((_, item)) = existing_item {
@@ -20637,6 +20670,102 @@ mod tests {
                 })
                 .await;
             assert!(handle.is_err());
+        }
+
+        #[gpui::test]
+        async fn test_open_path_with_locked_pane(cx: &mut TestAppContext) {
+            init_test(cx);
+            cx.update(register_project_item::<TestPngItemView>);
+
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(
+                "/root",
+                json!({
+                    "first.png": "",
+                    "second.png": "",
+                    "third.png": "",
+                }),
+            )
+            .await;
+            let project = Project::test(fs, ["root".as_ref()], cx).await;
+            let (workspace, cx) =
+                cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+            let worktree_id = project.read_with(cx, |project, cx| {
+                project
+                    .worktrees(cx)
+                    .next()
+                    .expect("test worktree")
+                    .read(cx)
+                    .id()
+            });
+            let locked_pane =
+                workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+            locked_pane.update(cx, |pane, cx| pane.toggle_locked(cx));
+
+            let first_item = workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_path(
+                        (worktree_id, rel_path("first.png")),
+                        Some(locked_pane.downgrade()),
+                        true,
+                        window,
+                        cx,
+                    )
+                })
+                .await
+                .expect("explicit open in locked pane");
+            let reopened_item = workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_path(
+                        (worktree_id, rel_path("first.png")),
+                        None,
+                        true,
+                        window,
+                        cx,
+                    )
+                })
+                .await
+                .expect("reopen existing file in locked pane");
+            assert_eq!(first_item.item_id(), reopened_item.item_id());
+            workspace.read_with(cx, |workspace, _| assert_eq!(workspace.panes().len(), 1));
+
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_path(
+                        (worktree_id, rel_path("second.png")),
+                        None,
+                        true,
+                        window,
+                        cx,
+                    )
+                })
+                .await
+                .expect("open in a new pane");
+            let unlocked_pane = workspace.update_in(cx, |workspace, window, cx| {
+                assert_eq!(workspace.panes().len(), 2);
+                let unlocked_pane = workspace.active_pane().clone();
+                assert_ne!(unlocked_pane, locked_pane);
+                workspace.set_active_pane(&locked_pane, window, cx);
+                unlocked_pane
+            });
+
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_path(
+                        (worktree_id, rel_path("third.png")),
+                        None,
+                        true,
+                        window,
+                        cx,
+                    )
+                })
+                .await
+                .expect("open in the existing unlocked pane");
+            workspace.read_with(cx, |workspace, cx| {
+                assert_eq!(workspace.panes().len(), 2);
+                assert_eq!(locked_pane.read(cx).items_len(), 1);
+                assert_eq!(unlocked_pane.read(cx).items_len(), 2);
+            });
         }
 
         #[gpui::test]

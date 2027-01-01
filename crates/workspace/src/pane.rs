@@ -10,7 +10,7 @@ use crate::{
         TabContentParams, TabTooltipContent, WeakItemHandle,
     },
     move_item,
-    notifications::NotifyResultExt,
+    notifications::{NotifyResultExt, NotifyTaskExt},
     toolbar::Toolbar,
     workspace_settings::{AutosaveSetting, FocusFollowsMouse, TabBarSettings, WorkspaceSettings},
 };
@@ -444,6 +444,8 @@ pub struct Pane {
     save_modals_spawned: HashSet<EntityId>,
     pub new_item_context_menu_handle: PopoverMenuHandle<ContextMenu>,
     pub split_item_context_menu_handle: PopoverMenuHandle<ContextMenu>,
+    tab_actions_menu_handle: PopoverMenuHandle<ContextMenu>,
+    locked: bool,
     pinned_tab_count: usize,
     diagnostics: HashMap<ProjectPath, DiagnosticSeverity>,
     zoom_out_on_close: bool,
@@ -614,6 +616,8 @@ impl Pane {
             save_modals_spawned: HashSet::default(),
             split_item_context_menu_handle: Default::default(),
             new_item_context_menu_handle: Default::default(),
+            tab_actions_menu_handle: Default::default(),
+            locked: false,
             pinned_tab_count: 0,
             diagnostics: Default::default(),
             zoom_out_on_close: true,
@@ -719,6 +723,16 @@ impl Pane {
     pub fn context_menu_focused(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.new_item_context_menu_handle.is_focused(window, cx)
             || self.split_item_context_menu_handle.is_focused(window, cx)
+            || self.tab_actions_menu_handle.is_focused(window, cx)
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    pub(crate) fn toggle_locked(&mut self, cx: &mut Context<Self>) {
+        self.locked = !self.locked;
+        cx.notify();
     }
 
     fn focus_out(&mut self, _event: FocusOutEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -4323,6 +4337,143 @@ impl Pane {
     pub fn set_zoom_out_on_close(&mut self, zoom_out_on_close: bool) {
         self.zoom_out_on_close = zoom_out_on_close;
     }
+
+    fn render_tab_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pane = cx.weak_entity();
+        let locked = self.locked;
+        PopoverMenu::new("pane-tab-actions")
+            .trigger_with_tooltip(
+                IconButton::new(
+                    "more",
+                    if locked {
+                        IconName::Lock
+                    } else {
+                        IconName::Ellipsis
+                    },
+                )
+                .icon_size(IconSize::Small),
+                Tooltip::text(if locked {
+                    "Tab Actions (Pane Locked)"
+                } else {
+                    "Tab Actions"
+                }),
+            )
+            .anchor(Anchor::TopRight)
+            .with_handle(self.tab_actions_menu_handle.clone())
+            .menu(move |window, cx| {
+                let pane = pane.upgrade()?;
+                let pane_state = pane.read(cx);
+                let project = pane_state.project.upgrade()?;
+                let workspace = pane_state.workspace.clone();
+                let can_lock = workspace
+                    .upgrade()
+                    .is_some_and(|workspace| workspace.read(cx).panes().contains(&pane));
+                let stage_target = pane_state
+                    .active_item()
+                    .and_then(|item| item.project_path(cx))
+                    .and_then(|path| {
+                        project
+                            .read(cx)
+                            .git_store()
+                            .read(cx)
+                            .repository_and_path_for_project_path(&path, cx)
+                    })
+                    .filter(|(repository, path)| {
+                        repository
+                            .read(cx)
+                            .status_for_path(path)
+                            .is_some_and(|entry| {
+                                !entry.status.is_ignored() && entry.status.staging().has_unstaged()
+                            })
+                    });
+                let has_tabs = !pane_state.items.is_empty();
+                let unpinned_items = || pane_state.items.iter().skip(pane_state.pinned_tab_count);
+                let has_tabs_to_close = unpinned_items().next().is_some();
+                let has_saved_tabs = unpinned_items().any(|item| !item.is_dirty(cx));
+                let focus = pane_state.focus_handle(cx);
+                let preview_enabled = PreviewTabsSettings::get_global(cx).enabled;
+                let fs = project.read(cx).fs().clone();
+                let tab_switcher = cx.build_action("tab_switcher::Toggle", None).ok();
+
+                Some(ContextMenu::build(window, cx, |mut menu, window, _| {
+                    menu = menu.context(focus);
+                    if let Some((repository, path)) = stage_target {
+                        let workspace = workspace.clone();
+                        menu = menu
+                            .entry("Stage Active File", None, move |window, cx| {
+                                repository
+                                    .update(cx, |repository, cx| {
+                                        repository.stage_entries(vec![path.clone()], cx)
+                                    })
+                                    .detach_and_notify_err(workspace.clone(), window, cx);
+                            })
+                            .separator();
+                    }
+                    if let Some(action) = tab_switcher {
+                        menu = menu
+                            .action_disabled_when(!has_tabs, "Show Open Tabs", action)
+                            .separator();
+                    }
+                    menu = menu
+                        .action_disabled_when(
+                            !has_tabs_to_close,
+                            "Close All Tabs",
+                            CloseAllItems {
+                                close_pinned: false,
+                                save_intent: None,
+                            }
+                            .boxed_clone(),
+                        )
+                        .action_disabled_when(
+                            !has_saved_tabs,
+                            "Close Saved Tabs",
+                            CloseCleanItems {
+                                close_pinned: false,
+                            }
+                            .boxed_clone(),
+                        )
+                        .separator()
+                        .toggleable_entry(
+                            "Enable Preview Tabs",
+                            preview_enabled,
+                            ui::IconPosition::Start,
+                            None,
+                            move |window, cx| {
+                                let update = settings::update_settings_file_with_completion(
+                                    fs.clone(),
+                                    cx,
+                                    move |settings, _| {
+                                        settings.preview_tabs.get_or_insert_default().enabled =
+                                            Some(!preview_enabled);
+                                    },
+                                );
+                                window
+                                    .spawn(cx, async move |_| -> Result<()> { update.await? })
+                                    .detach_and_notify_err(workspace.clone(), window, cx);
+                            },
+                        );
+                    if can_lock {
+                        menu = menu.separator().toggleable_entry(
+                            "Lock Pane",
+                            locked,
+                            ui::IconPosition::Start,
+                            None,
+                            window.handler_for(&pane, |pane, _, cx| {
+                                pane.toggle_locked(cx);
+                            }),
+                        );
+                    }
+                    menu.separator().action(
+                        "Configure Tabs",
+                        zed_actions::OpenSettingsAt {
+                            path: "preview_tabs.enabled".into(),
+                            target: Some(zed_actions::OpenSettingsAtTarget::User),
+                        }
+                        .boxed_clone(),
+                    )
+                }))
+            })
+    }
 }
 
 fn default_render_tab_bar_buttons(
@@ -4412,6 +4563,7 @@ fn default_render_tab_bar_buttons(
                     )
                 })
         })
+        .child(pane.render_tab_actions(cx))
         .into_any_element()
         .into();
     (None, right_children)
