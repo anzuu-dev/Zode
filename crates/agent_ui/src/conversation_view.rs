@@ -20827,6 +20827,124 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_codex_activity_groups_tools_and_keeps_permissions_visible(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::default_response(), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let thread_view = active_thread(&conversation_view, cx);
+        let thread = thread_view.update(cx, |view, cx| {
+            view.agent_id = AgentId::new(agent_servers::CODEX_ID);
+            cx.notify();
+            view.thread.clone()
+        });
+
+        for index in 0..10 {
+            for (category, kind, input, output) in [
+                (
+                    "command",
+                    "execute",
+                    serde_json::json!({"command": "cat Cargo.toml"}),
+                    serde_json::json!({"exit_code": u8::from(index == 0)}),
+                ),
+                (
+                    "tool",
+                    "execute",
+                    serde_json::json!({"server": "example", "tool": "read", "arguments": {}}),
+                    serde_json::Value::Null,
+                ),
+                (
+                    "edit",
+                    "edit",
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                ),
+            ] {
+                let mut update = serde_json::json!({
+                    "toolCallId": format!("{category}-{index}"),
+                    "title": format!("{category} {index}"),
+                    "kind": kind,
+                    "status": "completed",
+                    "rawInput": input,
+                    "rawOutput": output,
+                });
+                if category == "edit" && index == 0 {
+                    update["content"] = serde_json::json!([{
+                        "type": "diff",
+                        "changes": [{"operation": "modify", "path": "/tmp/codex-activity"}],
+                        "patch": {
+                            "format": "git_patch",
+                            "text": "diff --git a//tmp/codex-activity b//tmp/codex-activity\n--- a//tmp/codex-activity\n+++ b//tmp/codex-activity\n@@ -1 +1 @@\n-old line\n+new line\n"
+                        }
+                    }]);
+                }
+                let update = serde_json::from_value(update).expect("Codex tool update");
+                thread.update(cx, |thread, cx| {
+                    thread
+                        .upsert_wire_tool_call(update, cx)
+                        .expect("record tool");
+                });
+                cx.run_until_parked();
+            }
+        }
+
+        let summary_selector = "codex-activity-summary-10 command · 10 tool call · 10 edit";
+        let summary = cx
+            .debug_bounds(summary_selector)
+            .expect("collapsed summary");
+        assert!(cx.debug_bounds("codex-activity-failed-1").is_some());
+        assert!(cx.debug_bounds("codex-activity-detail-command-0").is_none());
+        assert!(cx.debug_bounds("tool-call-command-0-standalone").is_none());
+
+        cx.simulate_click(summary.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let command = cx
+            .debug_bounds("codex-activity-detail-command-0")
+            .expect("compact command row");
+        assert!(cx.debug_bounds("tool-call-command-0-standalone").is_none());
+        cx.simulate_click(command.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-call-command-0-standalone").is_some());
+
+        let edit = cx
+            .debug_bounds("codex-activity-detail-edit-0")
+            .expect("compact edit row");
+        assert!(cx.debug_bounds("tool-call-output-2-0").is_none());
+        cx.simulate_click(edit.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-call-output-2-0").is_some());
+
+        thread_view.update(cx, |view, cx| view.scroll_to_entry(0, cx));
+        cx.run_until_parked();
+        let summary = cx.debug_bounds(summary_selector).expect("expanded summary");
+        cx.simulate_click(summary.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tool-call-command-0-standalone").is_none());
+
+        let request = generic_permission_prompt(
+            &thread,
+            Some(serde_json::json!({
+                "type": "tool_call", "toolCall": {"toolCallId": "edit-0"}
+            })),
+            cx,
+        );
+        let (request_id, response) = request_test_generic_permission(&thread, request, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("codex-activity-detail-edit-0").is_none());
+        click_generic_permission(request_id, Some("once"), cx);
+        assert_eq!(
+            response.await,
+            acp_v2::RequestPermissionOutcome::Selected(acp_v2::SelectedPermissionOutcome::new(
+                "once"
+            ))
+        );
+        assert!(cx.debug_bounds("tool-call-edit-0-standalone").is_none());
+        assert!(cx.debug_bounds("codex-activity-failed-1").is_some());
+    }
+
+    #[gpui::test]
     async fn test_generic_tool_permissions_attach_to_existing_tool(cx: &mut TestAppContext) {
         init_test(cx);
         let (conversation_view, cx) =

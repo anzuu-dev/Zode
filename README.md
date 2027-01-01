@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> Remove this line to confirm you've reviewed this PR before submitting.
+
 # Zode
 
 <img src="assets/readme/zode-logo.png" width="128" height="128" alt="Zode logo">

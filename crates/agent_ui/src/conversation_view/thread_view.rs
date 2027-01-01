@@ -6,7 +6,7 @@ use crate::{
     thread_metadata_store::{ThreadId, ThreadMetadataStore},
 };
 use agent_client_protocol::v2::schema as acp_v2;
-use std::{cell::RefCell, path::Path};
+use std::{cell::RefCell, ops::Range, path::Path};
 
 use acp_thread::{
     Elicitation, ElicitationEntryId, ElicitationStatus, ForegroundActivity, OutputTokensUpdate,
@@ -760,6 +760,7 @@ pub struct ThreadView {
     thread_feedback: ThreadFeedbackState,
     pub list_state: ListState,
     pub session_capabilities: SharedSessionCapabilities,
+    expanded_codex_activity: HashSet<acp_v2::ToolCallId>,
     pub expanded_tool_call_raw_inputs: HashSet<acp_v2::ToolCallId>,
     collapsed_sandbox_authorization_details: HashSet<acp_v2::ToolCallId>,
     collapsed_sandbox_network_details: HashSet<acp_v2::ToolCallId>,
@@ -1374,6 +1375,7 @@ impl ThreadView {
             token_limit_callout_dismissed: false,
             last_token_limit_telemetry: None,
             thread_feedback: Default::default(),
+            expanded_codex_activity: HashSet::default(),
             expanded_tool_call_raw_inputs: HashSet::default(),
             collapsed_sandbox_authorization_details: HashSet::default(),
             collapsed_sandbox_network_details: HashSet::default(),
@@ -1658,6 +1660,15 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         match &event.view_event {
+            ViewEvent::NewDiff(_) | ViewEvent::NewTerminal(_)
+                if self.uses_compact_codex_activity()
+                    && self
+                        .thread
+                        .read(cx)
+                        .entries()
+                        .get(event.entry_index)
+                        .and_then(Self::codex_activity_tool)
+                        .is_some() => {}
             ViewEvent::NewDiff(tool_call_id) => {
                 if AgentSettings::get_global(cx).expand_edit_card {
                     self.entry_view_state.update(cx, |state, _cx| {
@@ -7828,7 +7839,379 @@ fn sandbox_network_rows(network: &SandboxNetPolicy) -> Vec<SandboxRow> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum CodexActivityKind {
+    Command,
+    ToolCall,
+    Edit,
+}
+
+impl CodexActivityKind {
+    fn for_tool(tool_call: &ToolCall) -> Self {
+        if matches!(tool_call.kind(), acp_v2::ToolKind::Edit)
+            || tool_call.diffs().next().is_some()
+            || tool_call
+                .content()
+                .iter()
+                .any(|content| matches!(content, ToolCallContent::DiffPatch { .. }))
+        {
+            Self::Edit
+        } else if tool_call.terminals().next().is_some()
+            || matches!(
+                tool_call.tool_name.as_deref(),
+                Some("exec_command" | "write_stdin")
+            )
+            || tool_call
+                .raw_input
+                .as_ref()
+                .is_some_and(|input| input.get("command").is_some())
+            || tool_call
+                .raw_output
+                .as_ref()
+                .is_some_and(|output| output.get("exit_code").is_some())
+        {
+            Self::Command
+        } else {
+            // Codex reports MCP and dynamic tools as Execute too. Those carry
+            // arguments or a tool name, while older shell entries may only have a kind.
+            match tool_call.kind() {
+                acp_v2::ToolKind::Execute
+                    if tool_call.raw_input.is_none() && tool_call.tool_name.is_none() =>
+                {
+                    Self::Command
+                }
+                _ => Self::ToolCall,
+            }
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::ToolCall => "tool call",
+            Self::Edit => "edit",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Command => IconName::ToolTerminal,
+            Self::ToolCall => IconName::ToolHammer,
+            Self::Edit => IconName::ToolPencil,
+        }
+    }
+}
+
 impl ThreadView {
+    fn uses_compact_codex_activity(&self) -> bool {
+        matches!(self.agent_id.as_ref(), agent_servers::CODEX_ID | "Codex")
+    }
+
+    fn codex_activity_tool(entry: &AgentThreadEntry) -> Option<&ToolCall> {
+        match entry {
+            AgentThreadEntry::ToolCall(tool_call) if !tool_call.is_subagent() => Some(tool_call),
+            _ => None,
+        }
+    }
+
+    fn codex_activity_ranges(entries: &[AgentThreadEntry]) -> Vec<Range<usize>> {
+        let mut ranges = Vec::<Range<usize>>::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if Self::codex_activity_tool(entry).is_some() {
+                if let Some(range) = ranges.last_mut().filter(|range| range.end == index) {
+                    range.end += 1;
+                } else {
+                    ranges.push(index..index + 1);
+                }
+            }
+        }
+        ranges
+    }
+
+    fn codex_activity_status(tool_call: &ToolCall, cx: &App) -> ToolCallStatus {
+        let status = tool_call.status();
+        if status == ToolCallStatus::Completed
+            && (tool_call.terminals().any(|terminal| {
+                terminal.read(cx).output().is_some_and(|output| {
+                    output.exit_status.exit_code.is_some_and(|code| code != 0)
+                        || output.exit_status.signal.is_some()
+                })
+            }) || tool_call
+                .raw_output
+                .as_ref()
+                .and_then(|output| output.get("exit_code"))
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|code| code != 0))
+        {
+            ToolCallStatus::Failed
+        } else {
+            status
+        }
+    }
+
+    fn render_codex_activity_entry(
+        &self,
+        entry_ix: usize,
+        range: &Range<usize>,
+        tool_call: &ToolCall,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let thread = self.thread.read(cx);
+        let Some(group) = thread.entries().get(range.clone()) else {
+            return Empty.into_any();
+        };
+        let Some(first_tool) = group.first().and_then(Self::codex_activity_tool) else {
+            return Empty.into_any();
+        };
+        let expanded = self.expanded_codex_activity.contains(&first_tool.id);
+        let needs_permission = tool_call.status() == ToolCallStatus::WaitingForConfirmation
+            || thread.pending_permission_requests().any(|permission| {
+                permission
+                    .generic_request()
+                    .and_then(|request| Self::permission_tool_call(thread, request))
+                    .is_some_and(|(_, subject)| subject.id == tool_call.id)
+            });
+        let show_details = expanded
+            && self
+                .entry_view_state
+                .read(cx)
+                .is_tool_call_expanded(&tool_call.id);
+
+        // Keep the original list slots so focus, scroll targets, and inline permission
+        // detection still use transcript indices, even when rows have no visible content.
+        v_flex()
+            .when(entry_ix == range.start, |this| {
+                this.child(self.render_codex_activity_summary(
+                    range,
+                    group,
+                    &first_tool.id,
+                    expanded,
+                    cx,
+                ))
+            })
+            .when(expanded && !needs_permission, |this| {
+                this.child(self.render_codex_activity_row(entry_ix, tool_call, show_details, cx))
+            })
+            .when(needs_permission || show_details, |this| {
+                let card = self.render_any_tool_call(
+                    thread.session_id(),
+                    entry_ix,
+                    tool_call,
+                    &self.focus_handle(cx),
+                    ToolCallLayout::Standalone,
+                    window,
+                    cx,
+                );
+                this.child(
+                    card.when_some(
+                        self.entry_view_state
+                            .read(cx)
+                            .entry(entry_ix)
+                            .and_then(|entry| entry.focus_handle(cx)),
+                        |card, handle| card.track_focus(&handle),
+                    ),
+                )
+            })
+            .into_any()
+    }
+
+    fn render_codex_activity_summary(
+        &self,
+        range: &Range<usize>,
+        group: &[AgentThreadEntry],
+        first_tool_id: &acp_v2::ToolCallId,
+        expanded: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let mut commands = 0;
+        let mut tools = 0;
+        let mut edits = 0;
+        let mut failed = 0;
+        let mut running = 0;
+        for tool_call in group.iter().filter_map(Self::codex_activity_tool) {
+            match CodexActivityKind::for_tool(tool_call) {
+                CodexActivityKind::Command => commands += 1,
+                CodexActivityKind::ToolCall => tools += 1,
+                CodexActivityKind::Edit => edits += 1,
+            }
+            match Self::codex_activity_status(tool_call, cx) {
+                ToolCallStatus::Failed => failed += 1,
+                ToolCallStatus::Pending | ToolCallStatus::InProgress => running += 1,
+                _ => {}
+            }
+        }
+        let label = [
+            (commands, CodexActivityKind::Command),
+            (tools, CodexActivityKind::ToolCall),
+            (edits, CodexActivityKind::Edit),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, kind)| format!("{count} {}", kind.label()))
+        .join(" · ");
+        let first_tool_id = first_tool_id.clone();
+        let range = range.clone();
+
+        div().px_5().py_1().child(
+            h_flex()
+                .id(("codex-activity-summary", range.start))
+                .debug_selector(|| format!("codex-activity-summary-{label}"))
+                .gap_1p5()
+                .px_1()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|this| this.bg(cx.theme().colors().element_hover))
+                .child(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+                )
+                .child(
+                    div().min_w_0().child(
+                        Label::new(label)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+                .when(running > 0, |this| {
+                    this.child(
+                        Label::new(format!("{running} running"))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                })
+                .when(failed > 0, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| format!("codex-activity-failed-{failed}"))
+                            .child(
+                                Label::new(format!("{failed} failed"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Error),
+                            ),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let thread = this.thread.clone();
+                    let Some(tail) = thread.read(cx).entries().get(range.start..) else {
+                        return;
+                    };
+                    if tail
+                        .first()
+                        .and_then(Self::codex_activity_tool)
+                        .is_none_or(|tool| tool.id != first_tool_id)
+                    {
+                        return;
+                    }
+                    let tools = tail
+                        .iter()
+                        .map_while(Self::codex_activity_tool)
+                        .map(|tool| tool.id.clone())
+                        .collect::<Vec<_>>();
+                    if this.expanded_codex_activity.remove(&first_tool_id) {
+                        this.entry_view_state.update(cx, |state, _cx| {
+                            for tool_id in &tools {
+                                state.collapse_tool_call(tool_id);
+                            }
+                        });
+                    } else {
+                        this.expanded_codex_activity.insert(first_tool_id.clone());
+                        this.list_state.pause_following_tail();
+                    }
+                    this.list_state
+                        .remeasure_items(range.start..range.start + tools.len());
+                    this.refresh_thread_search(window, cx);
+                    cx.notify();
+                })),
+        )
+    }
+
+    fn render_codex_activity_row(
+        &self,
+        entry_ix: usize,
+        tool_call: &ToolCall,
+        expanded: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let kind = CodexActivityKind::for_tool(tool_call);
+        let title = tool_call.label.read(cx).source();
+        let title = title
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("```"))
+            .flat_map(str::split_whitespace)
+            .take(160)
+            .join(" ");
+        let title = if title.is_empty() {
+            kind.label().to_string()
+        } else {
+            util::truncate_and_trailoff(&title, 160)
+        };
+        let status = match Self::codex_activity_status(tool_call, cx) {
+            ToolCallStatus::Pending | ToolCallStatus::InProgress => Some(("Running", Color::Muted)),
+            ToolCallStatus::Paused => Some(("Paused", Color::Muted)),
+            ToolCallStatus::Failed => Some(("Failed", Color::Error)),
+            ToolCallStatus::Rejected => Some(("Rejected", Color::Warning)),
+            ToolCallStatus::Canceled => Some(("Canceled", Color::Muted)),
+            _ => None,
+        };
+        let tool_id = tool_call.id.clone();
+
+        div().mx_5().pl_3().child(
+            h_flex()
+                .id(("codex-activity-detail", entry_ix))
+                .debug_selector(|| format!("codex-activity-detail-{}", tool_call.id.0))
+                .w_full()
+                .min_w_0()
+                .gap_1p5()
+                .px_1()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|this| this.bg(cx.theme().colors().element_hover))
+                .child(
+                    Icon::new(kind.icon())
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+                .child(
+                    div().min_w_0().child(
+                        Label::new(title)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+                .when_some(status, |this, (label, color)| {
+                    this.child(Label::new(label).size(LabelSize::Small).color(color))
+                })
+                .child(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.entry_view_state.update(cx, |state, _cx| {
+                        state.toggle_tool_call_expansion(&tool_id);
+                    });
+                    this.list_state.remeasure_items(entry_ix..entry_ix + 1);
+                    this.refresh_thread_search(window, cx);
+                    cx.notify();
+                })),
+        )
+    }
+
     fn render_entries(&mut self, cx: &mut Context<Self>) -> List {
         let max_content_width = AgentSettings::get_global(cx).max_content_width;
         let centered_container = move |content: AnyElement| {
@@ -7840,12 +8223,22 @@ impl ThreadView {
             )
         };
 
+        let activity_ranges = if self.uses_compact_codex_activity() {
+            Self::codex_activity_ranges(self.thread.read(cx).entries())
+        } else {
+            Vec::new()
+        };
+
         list(
             self.list_state.clone(),
             cx.processor(move |this, index: usize, window, cx| {
                 let entries = this.thread.read(cx).entries();
                 if let Some(entry) = entries.get(index) {
-                    let rendered = this.render_entry(index, entries.len(), entry, window, cx);
+                    let activity = activity_ranges
+                        .get(activity_ranges.partition_point(|range| range.end <= index))
+                        .filter(|range| range.contains(&index));
+                    let rendered =
+                        this.render_entry(index, entries.len(), entry, activity, window, cx);
                     centered_container(rendered.into_any_element()).into_any_element()
                 } else if this.generating_indicator_in_list {
                     let confirmation = this.thread.read(cx).is_waiting_for_confirmation()
@@ -7866,6 +8259,7 @@ impl ThreadView {
         entry_ix: usize,
         total_entries: usize,
         entry: &AgentThreadEntry,
+        activity: Option<&Range<usize>>,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -8111,54 +8505,58 @@ impl ThreadView {
                 }
             }
             AgentThreadEntry::ToolCall(tool_call) => {
-                // A canceled tool call that produced visible output is still worth
-                // showing, but one that was canceled before producing anything just
-                // renders as a useless "Canceled" card — hide those entirely.
-                if matches!(tool_call.status(), ToolCallStatus::Canceled) {
-                    let has_visible_content =
-                        tool_call.content().iter().any(|content| match content {
-                            ToolCallContent::ContentBlock { block, .. } => {
-                                block.visible_content(cx)
-                            }
-                            ToolCallContent::Diff(_)
-                            | ToolCallContent::LegacyDiff { .. }
-                            | ToolCallContent::Terminal { .. } => true,
-                            ToolCallContent::DiffPatch { render, .. } => {
-                                !render.files.is_empty()
-                                    || render.fallback.as_ref().is_some_and(|markdown| {
-                                        !markdown.read(cx).source().is_empty()
-                                    })
-                            }
-                            ToolCallContent::SessionReference(_) => true,
-                            ToolCallContent::Text { markdown, .. }
-                            | ToolCallContent::Other { markdown, .. } => {
-                                !markdown.read(cx).source().is_empty()
-                            }
-                        });
-                    if !has_visible_content {
-                        return Empty.into_any();
-                    }
-                }
-
-                let tool_call = self.render_any_tool_call(
-                    self.thread.read(cx).session_id(),
-                    entry_ix,
-                    tool_call,
-                    &self.focus_handle(cx),
-                    ToolCallLayout::Standalone,
-                    window,
-                    cx,
-                );
-
-                if let Some(handle) = self
-                    .entry_view_state
-                    .read(cx)
-                    .entry(entry_ix)
-                    .and_then(|entry| entry.focus_handle(cx))
-                {
-                    tool_call.track_focus(&handle).into_any()
+                if let Some(activity) = activity {
+                    self.render_codex_activity_entry(entry_ix, activity, tool_call, window, cx)
                 } else {
-                    tool_call.into_any()
+                    // A canceled tool call that produced visible output is still worth
+                    // showing, but one that was canceled before producing anything just
+                    // renders as a useless "Canceled" card — hide those entirely.
+                    if matches!(tool_call.status(), ToolCallStatus::Canceled) {
+                        let has_visible_content =
+                            tool_call.content().iter().any(|content| match content {
+                                ToolCallContent::ContentBlock { block, .. } => {
+                                    block.visible_content(cx)
+                                }
+                                ToolCallContent::Diff(_)
+                                | ToolCallContent::LegacyDiff { .. }
+                                | ToolCallContent::Terminal { .. } => true,
+                                ToolCallContent::DiffPatch { render, .. } => {
+                                    !render.files.is_empty()
+                                        || render.fallback.as_ref().is_some_and(|markdown| {
+                                            !markdown.read(cx).source().is_empty()
+                                        })
+                                }
+                                ToolCallContent::SessionReference(_) => true,
+                                ToolCallContent::Text { markdown, .. }
+                                | ToolCallContent::Other { markdown, .. } => {
+                                    !markdown.read(cx).source().is_empty()
+                                }
+                            });
+                        if !has_visible_content {
+                            return Empty.into_any();
+                        }
+                    }
+
+                    let tool_call = self.render_any_tool_call(
+                        self.thread.read(cx).session_id(),
+                        entry_ix,
+                        tool_call,
+                        &self.focus_handle(cx),
+                        ToolCallLayout::Standalone,
+                        window,
+                        cx,
+                    );
+
+                    if let Some(handle) = self
+                        .entry_view_state
+                        .read(cx)
+                        .entry(entry_ix)
+                        .and_then(|entry| entry.focus_handle(cx))
+                    {
+                        tool_call.track_focus(&handle).into_any()
+                    } else {
+                        tool_call.into_any()
+                    }
                 }
             }
             AgentThreadEntry::Elicitation(elicitation_id) => {
@@ -10181,7 +10579,13 @@ impl ThreadView {
         let needs_confirmation =
             matches!(tool_call.status(), ToolCallStatus::WaitingForConfirmation)
                 || generic_permissions.is_some();
-        let is_terminal_tool = matches!(tool_call.kind(), acp_v2::ToolKind::Execute);
+        let is_terminal_tool = matches!(tool_call.kind(), acp_v2::ToolKind::Execute)
+            && (needs_confirmation
+                || !self.uses_compact_codex_activity()
+                || matches!(
+                    CodexActivityKind::for_tool(tool_call),
+                    CodexActivityKind::Command
+                ));
 
         let is_edit = matches!(tool_call.kind(), acp_v2::ToolKind::Edit)
             || tool_call.diffs().next().is_some()
@@ -13117,7 +13521,7 @@ impl ThreadView {
             .enumerate()
             .map(|(i, entry)| {
                 let actual_ix = start_ix + i;
-                subagent_view.render_entry(actual_ix, total_entries, entry, window, cx)
+                subagent_view.render_entry(actual_ix, total_entries, entry, None, window, cx)
             })
             .collect();
 
