@@ -235,7 +235,7 @@ try {
     # Unlike the default, this requires a keymap embedded from a subdirectory.
     Test-EditorLaunch 'VSCode'
 } catch {
-    Get-ChildItem $profileDir -Recurse -Filter Zed.log -ErrorAction SilentlyContinue |
+    Get-ChildItem $profileDir -Recurse -Filter Zode.log -ErrorAction SilentlyContinue |
         ForEach-Object { Get-Content $_.FullName }
     throw
 }

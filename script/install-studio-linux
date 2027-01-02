@@ -9,14 +9,16 @@ if [[ -d "$installer_directory/bin" || -d "$installer_directory/libexec" ]]; the
 else
     cd -- "$installer_directory/.."
 fi
-app_dir="$HOME/.local/opt/zed-studio"
+app_dir="$HOME/.local/opt/zode"
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+profile_dir="$data_dir/zode"
+previous_profile_dir="$data_dir/zed-studio"
 launcher="$HOME/.local/bin/zode"
 previous_launcher="$HOME/.local/bin/zed-studio"
 app_id=io.github.anzuu_dev.Zode
 desktop="$data_dir/applications/$app_id.desktop"
 previous_desktop="$data_dir/applications/dev.zed.Zed-Dev.desktop"
-settings="$data_dir/zed-studio/config/settings.json"
+settings="$profile_dir/config/settings.json"
 
 owns_desktop_entry() {
     [[ -f "$1" && ! -L "$1" ]] &&
@@ -28,15 +30,39 @@ if [[ -e "$desktop" || -L "$desktop" ]] && ! owns_desktop_entry "$desktop"; then
     exit 1
 fi
 
-launcher_contents=$(cat <<'LAUNCHER'
+previous_launcher_contents=$(cat <<'LAUNCHER'
 #!/bin/sh
 exec "$HOME/.local/opt/zed-studio/bin/zed" --user-data-dir "${XDG_DATA_HOME:-$HOME/.local/share}/zed-studio" "$@"
 LAUNCHER
 )
-if [[ -e "$launcher" || -L "$launcher" ]] &&
-    ! cmp -s "$launcher" <(printf '%s\n' "$launcher_contents"); then
-    echo "Another installation owns $launcher" >&2
-    exit 1
+launcher_contents=$(cat <<'LAUNCHER'
+#!/bin/sh
+app_dir="$HOME/.local/opt/zode"
+exec "$app_dir/bin/zode" --zed "$app_dir/libexec/zode-editor" --user-data-dir "${XDG_DATA_HOME:-$HOME/.local/share}/zode" "$@"
+LAUNCHER
+)
+if [[ -e "$launcher" || -L "$launcher" ]]; then
+    if [[ ! -f "$launcher" || -L "$launcher" ]] ||
+        { ! cmp -s "$launcher" <(printf '%s\n' "$launcher_contents") &&
+          ! cmp -s "$launcher" <(printf '%s\n' "$previous_launcher_contents"); }; then
+        echo "Another installation owns $launcher" >&2
+        exit 1
+    fi
+fi
+
+migrate_profile=false
+if [[ -e "$previous_profile_dir" || -L "$previous_profile_dir" ]]; then
+    if [[ ! -d "$previous_profile_dir" ]]; then
+        echo "Cannot migrate the Zode profile at $previous_profile_dir: expected a directory." >&2
+        exit 1
+    elif [[ -e "$profile_dir" || -L "$profile_dir" ]]; then
+        if [[ ! "$previous_profile_dir" -ef "$profile_dir" ]]; then
+            echo "Both $previous_profile_dir and $profile_dir exist. Choose which profile to keep before updating." >&2
+            exit 1
+        fi
+    else
+        migrate_profile=true
+    fi
 fi
 
 if [[ "$prebuilt" == true ]]; then
@@ -63,11 +89,21 @@ else
 fi
 
 install -d "$app_dir/bin" "$app_dir/libexec" "$(dirname "$launcher")" "$(dirname "$desktop")"
-install -m 755 "$editor_binary" "$app_dir/libexec/zed-editor.new"
-install -m 755 "$cli_binary" "$app_dir/bin/zed.new"
+install -m 755 "$editor_binary" "$app_dir/libexec/zode-editor.new"
+install -m 755 "$cli_binary" "$app_dir/bin/zode.new"
 install -m 644 assets/readme/zode-logo.png "$app_dir/icon.png"
-mv "$app_dir/libexec/zed-editor.new" "$app_dir/libexec/zed-editor"
-mv "$app_dir/bin/zed.new" "$app_dir/bin/zed"
+mv -T -- "$app_dir/libexec/zode-editor.new" "$app_dir/libexec/zode-editor"
+mv -T -- "$app_dir/bin/zode.new" "$app_dir/bin/zode"
+
+if [[ "$migrate_profile" == true ]]; then
+    # Keep older launchers and absolute paths in saved settings pointing at the same data.
+    mv -nT -- "$previous_profile_dir" "$profile_dir"
+    if [[ -e "$previous_profile_dir" || -L "$previous_profile_dir" ]]; then
+        echo "Could not migrate $previous_profile_dir because the destination now exists." >&2
+        exit 1
+    fi
+    ln -sT -- zode "$previous_profile_dir"
+fi
 
 if [[ ! -e "$settings" ]]; then
     install -Dm 600 assets/settings/studio.json "$settings"

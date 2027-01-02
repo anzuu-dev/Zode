@@ -328,7 +328,7 @@ fn main() {
             client::telemetry::guessed_os_name(),
             client::telemetry::os_version(),
         );
-        println!("Zed System Specs (from CLI):\n{}", system_specs);
+        println!("Zode System Specs (from CLI):\n{}", system_specs);
         return;
     }
 
@@ -340,7 +340,7 @@ fn main() {
         .unwrap();
 
     log::info!(
-        "========== starting zed version {}, sha {} ==========",
+        "========== starting Zode version {}, sha {} ==========",
         app_version,
         app_commit_sha
             .as_ref()

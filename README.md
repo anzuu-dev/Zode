@@ -26,9 +26,9 @@
 | --- | --- |
 | Left dock | Browse project files and review Git changes. |
 | Bottom dock | Switch between Search, Problems, and Output while keeping your code in view. |
-| Right dock | Follow a Codex conversation alongside the files you're editing. |
+| Right dock | Follow a Codex or Antigravity conversation alongside the files you're editing. |
 
-**New since 1.36.0** — You can lock editor panes, manage tabs with new tab actions, and collapse Codex activity to focus on the conversation. [Build from source](#build-from-source) to try these changes on `main`.
+**New since 1.36.0** — You can lock editor panes, manage tabs with new tab actions, and collapse Codex and Antigravity activity to focus on the conversation. [Build from source](#build-from-source) to try the latest changes on `main`.
 
 ## Install on Linux
 
@@ -69,15 +69,16 @@ Close Zode before updating, then reopen it when the installer finishes.
 - **ZIP** — Extract the [latest release](https://github.com/anzuu-dev/Zode/releases/latest) into a fresh directory and run `bash install.sh` inside the extracted folder.
 - **Source** — From your checkout on `main`, run `git pull --ff-only` followed by `./script/install-studio-linux`.
 
-Both installers keep your existing settings. They copy the [Studio defaults](assets/settings/studio.json) only when the settings file is missing.
+The installer keeps your existing settings and copies the [default settings](assets/settings/studio.json) only when the settings file is missing.
 
-| Item | Default location |
+| Item | Default location when built from current source |
 | --- | --- |
 | Launcher | `~/.local/bin/zode` |
-| Application | `~/.local/opt/zed-studio/` |
-| Settings | `~/.local/share/zed-studio/config/settings.json` |
+| Application | `~/.local/opt/zode/` |
+| Settings | `~/.local/share/zode/config/settings.json` |
+| Log | `~/.local/share/zode/logs/Zode.log` |
 
-If you set `XDG_DATA_HOME`, Zode reads settings from `$XDG_DATA_HOME/zed-studio/config/settings.json`.
+If you set `XDG_DATA_HOME`, the profile lives under `$XDG_DATA_HOME/zode/`. Older ZIPs use `zed-studio` for the application and profile directories. When you install a build from current source, the installer moves the legacy profile as a whole and leaves a link at the old path so existing settings, extensions, and conversation history remain accessible. If both paths already contain separate profiles, the installer stops before merging or overwriting either one.
 
 ## Upstream and licensing
 
