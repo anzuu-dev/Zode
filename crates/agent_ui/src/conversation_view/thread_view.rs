@@ -8056,7 +8056,11 @@ impl ThreadView {
                     this.child(
                         h_flex()
                             .mx_5()
-                            .pl_3()
+                            .pl_6()
+                            .pr_1()
+                            .py_1()
+                            .border_l_1()
+                            .border_color(cx.theme().colors().border_variant)
                             .gap_2()
                             .debug_selector(|| format!("tool-activity-command-{}", tool_call.id.0))
                             .child(
@@ -8067,8 +8071,10 @@ impl ThreadView {
                                 ),
                             )
                             .child(
-                                CopyButton::new(("copy-activity-command", entry_ix), command)
-                                    .tooltip_label("Copy Command"),
+                                div().flex_none().child(
+                                    CopyButton::new(("copy-activity-command", entry_ix), command)
+                                        .tooltip_label("Copy Command"),
+                                ),
                             ),
                     )
                 })
@@ -8128,7 +8134,7 @@ impl ThreadView {
         ]
         .into_iter()
         .filter(|(count, _)| *count > 0)
-        .map(|(count, kind)| format!("{count} {}", kind.label()))
+        .map(|(count, kind)| format!("{count} {}", pluralize(kind.label(), count)))
         .join(" · ");
         let first_tool_id = first_tool_id.clone();
         let range = range.clone();
@@ -8137,6 +8143,8 @@ impl ThreadView {
             h_flex()
                 .id(("tool-activity-summary", range.start))
                 .debug_selector(|| format!("tool-activity-summary-{label}"))
+                .w_full()
+                .min_w_0()
                 .gap_1p5()
                 .px_1()
                 .py_0p5()
@@ -8144,16 +8152,18 @@ impl ThreadView {
                 .cursor_pointer()
                 .hover(|this| this.bg(cx.theme().colors().element_hover))
                 .child(
-                    Icon::new(if expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .size(IconSize::Small)
-                    .color(Color::Muted),
+                    div().flex_none().child(
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                    ),
                 )
                 .child(
-                    div().min_w_0().child(
+                    div().flex_1().min_w_0().child(
                         Label::new(label)
                             .size(LabelSize::Small)
                             .color(Color::Muted)
@@ -8162,9 +8172,11 @@ impl ThreadView {
                 )
                 .when(running > 0, |this| {
                     this.child(
-                        Label::new(format!("{running} running"))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        div().flex_none().child(
+                            Label::new(format!("{running} running"))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                     )
                 })
                 .when(failed > 0, |this| {
@@ -8257,53 +8269,68 @@ impl ThreadView {
             _ => None,
         };
         let tool_id = tool_call.id.clone();
+        let label = Label::new(title)
+            .size(LabelSize::Small)
+            .color(Color::Default)
+            .truncate();
+        let label = if matches!(kind, ToolActivityKind::Command) {
+            label.buffer_font(cx)
+        } else {
+            label
+        };
 
-        div().mx_5().pl_3().child(
-            h_flex()
-                .id(("tool-activity-detail", entry_ix))
-                .debug_selector(|| format!("tool-activity-detail-{}", tool_call.id.0))
-                .w_full()
-                .min_w_0()
-                .gap_1p5()
-                .px_1()
-                .py_0p5()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(|this| this.bg(cx.theme().colors().element_hover))
-                .child(
-                    Icon::new(kind.icon())
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                )
-                .child(
-                    div().min_w_0().child(
-                        Label::new(title)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    ),
-                )
-                .when_some(status, |this, (label, color)| {
-                    this.child(Label::new(label).size(LabelSize::Small).color(color))
-                })
-                .child(
-                    Icon::new(if expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
+        div()
+            .mx_5()
+            .pl_3()
+            .border_l_1()
+            .border_color(cx.theme().colors().border_variant)
+            .child(
+                h_flex()
+                    .id(("tool-activity-detail", entry_ix))
+                    .debug_selector(|| format!("tool-activity-detail-{}", tool_call.id.0))
+                    .w_full()
+                    .min_w_0()
+                    .gap_1p5()
+                    .px_1()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(cx.theme().colors().element_hover))
+                    .child(
+                        div().flex_none().child(
+                            Icon::new(kind.icon())
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        ),
+                    )
+                    .child(div().flex_1().min_w_0().child(label))
+                    .when_some(status, |this, (label, color)| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .child(Label::new(label).size(LabelSize::Small).color(color)),
+                        )
                     })
-                    .size(IconSize::Small)
-                    .color(Color::Muted),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.entry_view_state.update(cx, |state, _cx| {
-                        state.toggle_tool_call_expansion(&tool_id);
-                    });
-                    this.list_state.remeasure_items(entry_ix..entry_ix + 1);
-                    this.refresh_thread_search(window, cx);
-                    cx.notify();
-                })),
-        )
+                    .child(
+                        div().flex_none().child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                        ),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.entry_view_state.update(cx, |state, _cx| {
+                            state.toggle_tool_call_expansion(&tool_id);
+                        });
+                        this.list_state.remeasure_items(entry_ix..entry_ix + 1);
+                        this.refresh_thread_search(window, cx);
+                        cx.notify();
+                    })),
+            )
     }
 
     fn render_entries(&mut self, cx: &mut Context<Self>) -> List {

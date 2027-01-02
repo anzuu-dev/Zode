@@ -20913,7 +20913,7 @@ pub(crate) mod tests {
             }
         }
 
-        let summary_selector = "tool-activity-summary-10 command · 10 tool call · 10 edit";
+        let summary_selector = "tool-activity-summary-10 commands · 10 tool calls · 10 edits";
         let failure_selector = if is_codex {
             "tool-activity-failed-1"
         } else {
