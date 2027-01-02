@@ -20830,24 +20830,47 @@ pub(crate) mod tests {
     async fn test_codex_activity_groups_tools_and_keeps_permissions_visible(
         cx: &mut TestAppContext,
     ) {
+        assert_compact_tool_activity(agent_servers::CODEX_ID, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_antigravity_activity_groups_tools_and_keeps_permissions_visible(
+        cx: &mut TestAppContext,
+    ) {
+        assert_compact_tool_activity("antigravity-acp", cx).await;
+    }
+
+    async fn assert_compact_tool_activity(agent_id: &'static str, cx: &mut TestAppContext) {
         init_test(cx);
         let (conversation_view, cx) =
             setup_conversation_view(StubAgentServer::default_response(), cx).await;
         add_to_workspace_with_size(conversation_view.clone(), true, cx);
         let thread_view = active_thread(&conversation_view, cx);
         let thread = thread_view.update(cx, |view, cx| {
-            view.agent_id = AgentId::new(agent_servers::CODEX_ID);
+            view.agent_id = AgentId::new(agent_id);
             cx.notify();
             view.thread.clone()
         });
 
+        let is_codex = agent_id == agent_servers::CODEX_ID;
+        let command_input = if is_codex {
+            serde_json::json!({"command": "cat Cargo.toml"})
+        } else {
+            serde_json::json!({"argv": ["cat", "path with spaces.toml"]})
+        };
         for index in 0..10 {
             for (category, kind, input, output) in [
                 (
                     "command",
                     "execute",
-                    serde_json::json!({"command": "cat Cargo.toml"}),
-                    serde_json::json!({"exit_code": u8::from(index == 0)}),
+                    command_input.clone(),
+                    if is_codex {
+                        serde_json::json!({"exit_code": u8::from(index == 0)})
+                    } else if index == 1 {
+                        serde_json::json!({"exitCode": 1})
+                    } else {
+                        serde_json::Value::Null
+                    },
                 ),
                 (
                     "tool",
@@ -20866,21 +20889,21 @@ pub(crate) mod tests {
                     "toolCallId": format!("{category}-{index}"),
                     "title": format!("{category} {index}"),
                     "kind": kind,
-                    "status": "completed",
+                    "status": if !is_codex && category == "command" && index == 0 { "failed" } else { "completed" },
                     "rawInput": input,
                     "rawOutput": output,
                 });
                 if category == "edit" && index == 0 {
                     update["content"] = serde_json::json!([{
                         "type": "diff",
-                        "changes": [{"operation": "modify", "path": "/tmp/codex-activity"}],
+                        "changes": [{"operation": "modify", "path": "/tmp/tool-activity"}],
                         "patch": {
                             "format": "git_patch",
-                            "text": "diff --git a//tmp/codex-activity b//tmp/codex-activity\n--- a//tmp/codex-activity\n+++ b//tmp/codex-activity\n@@ -1 +1 @@\n-old line\n+new line\n"
+                            "text": "diff --git a//tmp/tool-activity b//tmp/tool-activity\n--- a//tmp/tool-activity\n+++ b//tmp/tool-activity\n@@ -1 +1 @@\n-old line\n+new line\n"
                         }
                     }]);
                 }
-                let update = serde_json::from_value(update).expect("Codex tool update");
+                let update = serde_json::from_value(update).expect("tool update");
                 thread.update(cx, |thread, cx| {
                     thread
                         .upsert_wire_tool_call(update, cx)
@@ -20890,26 +20913,36 @@ pub(crate) mod tests {
             }
         }
 
-        let summary_selector = "codex-activity-summary-10 command · 10 tool call · 10 edit";
+        let summary_selector = "tool-activity-summary-10 command · 10 tool call · 10 edit";
+        let failure_selector = if is_codex {
+            "tool-activity-failed-1"
+        } else {
+            "tool-activity-failed-2"
+        };
         let summary = cx
             .debug_bounds(summary_selector)
             .expect("collapsed summary");
-        assert!(cx.debug_bounds("codex-activity-failed-1").is_some());
-        assert!(cx.debug_bounds("codex-activity-detail-command-0").is_none());
+        assert!(cx.debug_bounds(failure_selector).is_some());
+        assert!(cx.debug_bounds("tool-activity-detail-command-0").is_none());
         assert!(cx.debug_bounds("tool-call-command-0-standalone").is_none());
 
         cx.simulate_click(summary.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         let command = cx
-            .debug_bounds("codex-activity-detail-command-0")
+            .debug_bounds("tool-activity-detail-command-0")
             .expect("compact command row");
         assert!(cx.debug_bounds("tool-call-command-0-standalone").is_none());
+        assert!(cx.debug_bounds("tool-activity-command-command-0").is_none());
         cx.simulate_click(command.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("tool-call-command-0-standalone").is_some());
+        assert_eq!(
+            cx.debug_bounds("tool-activity-command-command-0").is_some(),
+            !is_codex
+        );
 
         let edit = cx
-            .debug_bounds("codex-activity-detail-edit-0")
+            .debug_bounds("tool-activity-detail-edit-0")
             .expect("compact edit row");
         assert!(cx.debug_bounds("tool-call-output-2-0").is_none());
         cx.simulate_click(edit.center(), gpui::Modifiers::default());
@@ -20932,7 +20965,7 @@ pub(crate) mod tests {
         );
         let (request_id, response) = request_test_generic_permission(&thread, request, cx);
         cx.run_until_parked();
-        assert!(cx.debug_bounds("codex-activity-detail-edit-0").is_none());
+        assert!(cx.debug_bounds("tool-activity-detail-edit-0").is_none());
         click_generic_permission(request_id, Some("once"), cx);
         assert_eq!(
             response.await,
@@ -20941,7 +20974,7 @@ pub(crate) mod tests {
             ))
         );
         assert!(cx.debug_bounds("tool-call-edit-0-standalone").is_none());
-        assert!(cx.debug_bounds("codex-activity-failed-1").is_some());
+        assert!(cx.debug_bounds(failure_selector).is_some());
     }
 
     #[gpui::test]

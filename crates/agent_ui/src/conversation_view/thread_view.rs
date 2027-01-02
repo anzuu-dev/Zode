@@ -760,7 +760,7 @@ pub struct ThreadView {
     thread_feedback: ThreadFeedbackState,
     pub list_state: ListState,
     pub session_capabilities: SharedSessionCapabilities,
-    expanded_codex_activity: HashSet<acp_v2::ToolCallId>,
+    expanded_tool_activity: HashSet<acp_v2::ToolCallId>,
     pub expanded_tool_call_raw_inputs: HashSet<acp_v2::ToolCallId>,
     collapsed_sandbox_authorization_details: HashSet<acp_v2::ToolCallId>,
     collapsed_sandbox_network_details: HashSet<acp_v2::ToolCallId>,
@@ -1375,7 +1375,7 @@ impl ThreadView {
             token_limit_callout_dismissed: false,
             last_token_limit_telemetry: None,
             thread_feedback: Default::default(),
-            expanded_codex_activity: HashSet::default(),
+            expanded_tool_activity: HashSet::default(),
             expanded_tool_call_raw_inputs: HashSet::default(),
             collapsed_sandbox_authorization_details: HashSet::default(),
             collapsed_sandbox_network_details: HashSet::default(),
@@ -1661,13 +1661,13 @@ impl ThreadView {
     ) {
         match &event.view_event {
             ViewEvent::NewDiff(_) | ViewEvent::NewTerminal(_)
-                if self.uses_compact_codex_activity()
+                if self.uses_compact_tool_activity()
                     && self
                         .thread
                         .read(cx)
                         .entries()
                         .get(event.entry_index)
-                        .and_then(Self::codex_activity_tool)
+                        .and_then(Self::tool_activity_tool)
                         .is_some() => {}
             ViewEvent::NewDiff(tool_call_id) => {
                 if AgentSettings::get_global(cx).expand_edit_card {
@@ -7839,15 +7839,54 @@ fn sandbox_network_rows(network: &SandboxNetPolicy) -> Vec<SandboxRow> {
     }
 }
 
+const ANTIGRAVITY_AGENT_ID: &str = "antigravity-acp";
+
+enum AntigravityCommand<'a> {
+    Script(&'a str),
+    Arguments(&'a [serde_json::Value]),
+}
+
+impl<'a> AntigravityCommand<'a> {
+    fn from_tool(tool_call: &'a ToolCall) -> Option<Self> {
+        let input = tool_call.raw_input.as_ref()?;
+        if let Some(command) = input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .filter(|command| !command.trim().is_empty())
+        {
+            return Some(Self::Script(command));
+        }
+        let arguments = input.get("argv")?.as_array()?;
+        let executable = arguments.first()?.as_str()?;
+        if executable.is_empty() || !arguments.iter().all(serde_json::Value::is_string) {
+            return None;
+        }
+        Some(Self::Arguments(arguments))
+    }
+
+    fn display(&self) -> Option<String> {
+        match self {
+            Self::Script(command) => Some((*command).to_owned()),
+            Self::Arguments(arguments) => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| util::shell::ShellKind::Posix.try_quote(argument.as_str()?))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(arguments.join(" "))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-enum CodexActivityKind {
+enum ToolActivityKind {
     Command,
     ToolCall,
     Edit,
 }
 
-impl CodexActivityKind {
-    fn for_tool(tool_call: &ToolCall) -> Self {
+impl ToolActivityKind {
+    fn for_tool(tool_call: &ToolCall, agent_id: &AgentId) -> Self {
         if matches!(tool_call.kind(), acp_v2::ToolKind::Edit)
             || tool_call.diffs().next().is_some()
             || tool_call
@@ -7861,10 +7900,14 @@ impl CodexActivityKind {
                 tool_call.tool_name.as_deref(),
                 Some("exec_command" | "write_stdin")
             )
-            || tool_call
-                .raw_input
-                .as_ref()
-                .is_some_and(|input| input.get("command").is_some())
+            || tool_call.raw_input.as_ref().is_some_and(|input| {
+                if agent_id.as_ref() == ANTIGRAVITY_AGENT_ID {
+                    matches!(tool_call.kind(), acp_v2::ToolKind::Execute)
+                        && AntigravityCommand::from_tool(tool_call).is_some()
+                } else {
+                    input.get("command").is_some()
+                }
+            })
             || tool_call
                 .raw_output
                 .as_ref()
@@ -7903,21 +7946,24 @@ impl CodexActivityKind {
 }
 
 impl ThreadView {
-    fn uses_compact_codex_activity(&self) -> bool {
-        matches!(self.agent_id.as_ref(), agent_servers::CODEX_ID | "Codex")
+    fn uses_compact_tool_activity(&self) -> bool {
+        matches!(
+            self.agent_id.as_ref(),
+            agent_servers::CODEX_ID | "Codex" | ANTIGRAVITY_AGENT_ID
+        )
     }
 
-    fn codex_activity_tool(entry: &AgentThreadEntry) -> Option<&ToolCall> {
+    fn tool_activity_tool(entry: &AgentThreadEntry) -> Option<&ToolCall> {
         match entry {
             AgentThreadEntry::ToolCall(tool_call) if !tool_call.is_subagent() => Some(tool_call),
             _ => None,
         }
     }
 
-    fn codex_activity_ranges(entries: &[AgentThreadEntry]) -> Vec<Range<usize>> {
+    fn tool_activity_ranges(entries: &[AgentThreadEntry]) -> Vec<Range<usize>> {
         let mut ranges = Vec::<Range<usize>>::new();
         for (index, entry) in entries.iter().enumerate() {
-            if Self::codex_activity_tool(entry).is_some() {
+            if Self::tool_activity_tool(entry).is_some() {
                 if let Some(range) = ranges.last_mut().filter(|range| range.end == index) {
                     range.end += 1;
                 } else {
@@ -7928,20 +7974,32 @@ impl ThreadView {
         ranges
     }
 
-    fn codex_activity_status(tool_call: &ToolCall, cx: &App) -> ToolCallStatus {
+    fn tool_activity_status(&self, tool_call: &ToolCall, cx: &App) -> ToolCallStatus {
         let status = tool_call.status();
+        let exit_code = tool_call.raw_output.as_ref().and_then(|output| {
+            output
+                .get("exit_code")
+                .and_then(serde_json::Value::as_i64)
+                .or_else(|| {
+                    if self.agent_id.as_ref() == ANTIGRAVITY_AGENT_ID
+                        && matches!(
+                            ToolActivityKind::for_tool(tool_call, &self.agent_id),
+                            ToolActivityKind::Command
+                        )
+                    {
+                        output.get("exitCode").and_then(serde_json::Value::as_i64)
+                    } else {
+                        None
+                    }
+                })
+        });
         if status == ToolCallStatus::Completed
             && (tool_call.terminals().any(|terminal| {
                 terminal.read(cx).output().is_some_and(|output| {
                     output.exit_status.exit_code.is_some_and(|code| code != 0)
                         || output.exit_status.signal.is_some()
                 })
-            }) || tool_call
-                .raw_output
-                .as_ref()
-                .and_then(|output| output.get("exit_code"))
-                .and_then(serde_json::Value::as_i64)
-                .is_some_and(|code| code != 0))
+            }) || exit_code.is_some_and(|code| code != 0))
         {
             ToolCallStatus::Failed
         } else {
@@ -7949,7 +8007,7 @@ impl ThreadView {
         }
     }
 
-    fn render_codex_activity_entry(
+    fn render_tool_activity_entry(
         &self,
         entry_ix: usize,
         range: &Range<usize>,
@@ -7961,10 +8019,10 @@ impl ThreadView {
         let Some(group) = thread.entries().get(range.clone()) else {
             return Empty.into_any();
         };
-        let Some(first_tool) = group.first().and_then(Self::codex_activity_tool) else {
+        let Some(first_tool) = group.first().and_then(Self::tool_activity_tool) else {
             return Empty.into_any();
         };
-        let expanded = self.expanded_codex_activity.contains(&first_tool.id);
+        let expanded = self.expanded_tool_activity.contains(&first_tool.id);
         let needs_permission = tool_call.status() == ToolCallStatus::WaitingForConfirmation
             || thread.pending_permission_requests().any(|permission| {
                 permission
@@ -7982,7 +8040,7 @@ impl ThreadView {
         // detection still use transcript indices, even when rows have no visible content.
         v_flex()
             .when(entry_ix == range.start, |this| {
-                this.child(self.render_codex_activity_summary(
+                this.child(self.render_tool_activity_summary(
                     range,
                     group,
                     &first_tool.id,
@@ -7991,7 +8049,29 @@ impl ThreadView {
                 ))
             })
             .when(expanded && !needs_permission, |this| {
-                this.child(self.render_codex_activity_row(entry_ix, tool_call, show_details, cx))
+                this.child(self.render_tool_activity_row(entry_ix, tool_call, show_details, cx))
+            })
+            .when(show_details && !needs_permission, |this| {
+                this.when_some(self.antigravity_command_text(tool_call), |this, command| {
+                    this.child(
+                        h_flex()
+                            .mx_5()
+                            .pl_3()
+                            .gap_2()
+                            .debug_selector(|| format!("tool-activity-command-{}", tool_call.id.0))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(command.clone())
+                                        .size(LabelSize::Small)
+                                        .buffer_font(cx),
+                                ),
+                            )
+                            .child(
+                                CopyButton::new(("copy-activity-command", entry_ix), command)
+                                    .tooltip_label("Copy Command"),
+                            ),
+                    )
+                })
             })
             .when(needs_permission || show_details, |this| {
                 let card = self.render_any_tool_call(
@@ -8016,7 +8096,7 @@ impl ThreadView {
             .into_any()
     }
 
-    fn render_codex_activity_summary(
+    fn render_tool_activity_summary(
         &self,
         range: &Range<usize>,
         group: &[AgentThreadEntry],
@@ -8029,22 +8109,22 @@ impl ThreadView {
         let mut edits = 0;
         let mut failed = 0;
         let mut running = 0;
-        for tool_call in group.iter().filter_map(Self::codex_activity_tool) {
-            match CodexActivityKind::for_tool(tool_call) {
-                CodexActivityKind::Command => commands += 1,
-                CodexActivityKind::ToolCall => tools += 1,
-                CodexActivityKind::Edit => edits += 1,
+        for tool_call in group.iter().filter_map(Self::tool_activity_tool) {
+            match ToolActivityKind::for_tool(tool_call, &self.agent_id) {
+                ToolActivityKind::Command => commands += 1,
+                ToolActivityKind::ToolCall => tools += 1,
+                ToolActivityKind::Edit => edits += 1,
             }
-            match Self::codex_activity_status(tool_call, cx) {
+            match self.tool_activity_status(tool_call, cx) {
                 ToolCallStatus::Failed => failed += 1,
                 ToolCallStatus::Pending | ToolCallStatus::InProgress => running += 1,
                 _ => {}
             }
         }
         let label = [
-            (commands, CodexActivityKind::Command),
-            (tools, CodexActivityKind::ToolCall),
-            (edits, CodexActivityKind::Edit),
+            (commands, ToolActivityKind::Command),
+            (tools, ToolActivityKind::ToolCall),
+            (edits, ToolActivityKind::Edit),
         ]
         .into_iter()
         .filter(|(count, _)| *count > 0)
@@ -8055,8 +8135,8 @@ impl ThreadView {
 
         div().px_5().py_1().child(
             h_flex()
-                .id(("codex-activity-summary", range.start))
-                .debug_selector(|| format!("codex-activity-summary-{label}"))
+                .id(("tool-activity-summary", range.start))
+                .debug_selector(|| format!("tool-activity-summary-{label}"))
                 .gap_1p5()
                 .px_1()
                 .py_0p5()
@@ -8091,7 +8171,7 @@ impl ThreadView {
                     this.child(
                         div()
                             .flex_none()
-                            .debug_selector(|| format!("codex-activity-failed-{failed}"))
+                            .debug_selector(|| format!("tool-activity-failed-{failed}"))
                             .child(
                                 Label::new(format!("{failed} failed"))
                                     .size(LabelSize::Small)
@@ -8106,24 +8186,24 @@ impl ThreadView {
                     };
                     if tail
                         .first()
-                        .and_then(Self::codex_activity_tool)
+                        .and_then(Self::tool_activity_tool)
                         .is_none_or(|tool| tool.id != first_tool_id)
                     {
                         return;
                     }
                     let tools = tail
                         .iter()
-                        .map_while(Self::codex_activity_tool)
+                        .map_while(Self::tool_activity_tool)
                         .map(|tool| tool.id.clone())
                         .collect::<Vec<_>>();
-                    if this.expanded_codex_activity.remove(&first_tool_id) {
+                    if this.expanded_tool_activity.remove(&first_tool_id) {
                         this.entry_view_state.update(cx, |state, _cx| {
                             for tool_id in &tools {
                                 state.collapse_tool_call(tool_id);
                             }
                         });
                     } else {
-                        this.expanded_codex_activity.insert(first_tool_id.clone());
+                        this.expanded_tool_activity.insert(first_tool_id.clone());
                         this.list_state.pause_following_tail();
                     }
                     this.list_state
@@ -8134,15 +8214,29 @@ impl ThreadView {
         )
     }
 
-    fn render_codex_activity_row(
+    fn antigravity_command_text(&self, tool_call: &ToolCall) -> Option<String> {
+        if self.agent_id.as_ref() != ANTIGRAVITY_AGENT_ID
+            || !matches!(
+                ToolActivityKind::for_tool(tool_call, &self.agent_id),
+                ToolActivityKind::Command
+            )
+        {
+            return None;
+        }
+        AntigravityCommand::from_tool(tool_call)?.display()
+    }
+
+    fn render_tool_activity_row(
         &self,
         entry_ix: usize,
         tool_call: &ToolCall,
         expanded: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let kind = CodexActivityKind::for_tool(tool_call);
-        let title = tool_call.label.read(cx).source();
+        let kind = ToolActivityKind::for_tool(tool_call, &self.agent_id);
+        let command = self.antigravity_command_text(tool_call);
+        let label = tool_call.label.read(cx).source();
+        let title = command.as_deref().unwrap_or(label);
         let title = title
             .lines()
             .filter(|line| !line.trim_start().starts_with("```"))
@@ -8154,7 +8248,7 @@ impl ThreadView {
         } else {
             util::truncate_and_trailoff(&title, 160)
         };
-        let status = match Self::codex_activity_status(tool_call, cx) {
+        let status = match self.tool_activity_status(tool_call, cx) {
             ToolCallStatus::Pending | ToolCallStatus::InProgress => Some(("Running", Color::Muted)),
             ToolCallStatus::Paused => Some(("Paused", Color::Muted)),
             ToolCallStatus::Failed => Some(("Failed", Color::Error)),
@@ -8166,8 +8260,8 @@ impl ThreadView {
 
         div().mx_5().pl_3().child(
             h_flex()
-                .id(("codex-activity-detail", entry_ix))
-                .debug_selector(|| format!("codex-activity-detail-{}", tool_call.id.0))
+                .id(("tool-activity-detail", entry_ix))
+                .debug_selector(|| format!("tool-activity-detail-{}", tool_call.id.0))
                 .w_full()
                 .min_w_0()
                 .gap_1p5()
@@ -8223,8 +8317,8 @@ impl ThreadView {
             )
         };
 
-        let activity_ranges = if self.uses_compact_codex_activity() {
-            Self::codex_activity_ranges(self.thread.read(cx).entries())
+        let activity_ranges = if self.uses_compact_tool_activity() {
+            Self::tool_activity_ranges(self.thread.read(cx).entries())
         } else {
             Vec::new()
         };
@@ -8506,7 +8600,7 @@ impl ThreadView {
             }
             AgentThreadEntry::ToolCall(tool_call) => {
                 if let Some(activity) = activity {
-                    self.render_codex_activity_entry(entry_ix, activity, tool_call, window, cx)
+                    self.render_tool_activity_entry(entry_ix, activity, tool_call, window, cx)
                 } else {
                     // A canceled tool call that produced visible output is still worth
                     // showing, but one that was canceled before producing anything just
@@ -10581,10 +10675,10 @@ impl ThreadView {
                 || generic_permissions.is_some();
         let is_terminal_tool = matches!(tool_call.kind(), acp_v2::ToolKind::Execute)
             && (needs_confirmation
-                || !self.uses_compact_codex_activity()
+                || !self.uses_compact_tool_activity()
                 || matches!(
-                    CodexActivityKind::for_tool(tool_call),
-                    CodexActivityKind::Command
+                    ToolActivityKind::for_tool(tool_call, &self.agent_id),
+                    ToolActivityKind::Command
                 ));
 
         let is_edit = matches!(tool_call.kind(), acp_v2::ToolKind::Edit)
